@@ -5,32 +5,42 @@
 
 ## Скиллы
 
+### `tpu-lab-report`
+
+Содержание отчёта по лабораторной работе ТПУ из методички: цель 1-в-1,
+шесть разделов, объём, вывод по схеме, работа с данными протокола (◻).
+Процедура: методичка → один раунд вопросов → `Отчет_ЛРN.md` → линт →
+сборка → валидатор → выдача docx+pdf.
+
+- **SKILL.md** — правила содержания и процедура.
+- **references/adaptations.md** — курсоспецифика (сварка, материаловедение).
+- **scripts/section_share.py** — доля теории в отчёте (гейт ≤ 1/3).
+
 ### `tpu-doc-template`
 
-Единый шаблон форматирования текста учебных работ ТПУ (лабораторные,
-практические, рефераты, статьи) в `.docx`.
+Оформление и сборка учебных работ ТПУ в `.docx`: правила шаблона + md-диалект
++ конвертер + валидатор чек-листа. Титульник (плейсхолдеры `{{KEY}}`),
+стили (`Normal`, `Heading 1–3`, `Рисунок`, `Таблицы`, `Код`), подписи
+«Таблица N.M – …», настоящие объекты списков Word для перечислений и
+источников, формулы OMML. Основной путь сборки — скрипты; сборка через
+WordCraft MCP — отдельная ветка для оркестратора `practical-work`.
 
-- **SKILL.md** — правила: стили (Normal, Заголовки 1–3, Рисунок, Таблицы,
-  Код), подписи по разделам («Рисунок 2.1 – Название»), перечисления,
-  формулы, источники по ГОСТ 7.0.100, чек-лист аудита и сводка команд
-  WordCraft MCP.
-- **template.docx** — эталонный документ с настроенными стилями и
-  демо-галереей (по одному образцу каждого объекта оформления).
+- **SKILL.md** — правила, сборка, чек-лист аудита.
+- **template.docx** — эталон: титульник + демо-галерея + нумерации
+  (numId 90 «–», 91 «1)», 92 «а)», 93 «1.» источников).
+- **scripts/md2tpu_docx.py** — сборка docx из md (python-docx, ~0,1 с).
+- **scripts/validate_docx.py** — программный чек-лист аудита любого docx.
+- **references/dialect.md** — диалект markdown конвертера.
 
 Шаблон извлечён из реальной выпускной квалификационной работы ТПУ
 (Инженерная школа неразрушающего контроля и безопасности).
 
-**Установка** (каталоги в `~/.agents/skills/` — симлинки в этот репозиторий:
-правишь в репо — скиллы обновляются сами):
+### `scientific-writing-ru`
 
-```bash
-ln -s "$(pwd)/tpu-doc-template" ~/.agents/skills/tpu-doc-template
-ln -s "$(pwd)/practical-work" ~/.agents/skills/practical-work
-ln -s "$(pwd)/wordcraft-gotchas" ~/.agents/skills/wordcraft-gotchas
-for a in practical-work/agents/pw-*.md; do
-  ln -s "$(pwd)/$a" ~/.pi/agent/agents/"$(basename "$a")"
-done
-```
+Научный регистр русского учебного текста: таблица запретов (антитезы,
+канцелярит, em dash), 14 правил регистра, машинная проверка
+`scripts/style_lint.py`. Подключается к `tpu-lab-report` и любому
+академическому письму.
 
 ### `wordcraft-gotchas`
 
@@ -67,3 +77,24 @@ deferred-сервер детям прямые тулзы не отдаёт) и �
 
 Зависимости: скиллы humanizer-ru, tpu-doc-template, wordcraft-gotchas;
 расширение pi-subagents; WordCraft MCP.
+
+## Установка
+
+Каталоги в `~/.agents/skills/` — симлинки в этот репозиторий: правишь в
+репо — скиллы обновляются сами.
+
+```bash
+for s in tpu-doc-template tpu-lab-report scientific-writing-ru \
+         practical-work wordcraft-gotchas; do
+  ln -s "$(pwd)/$s" ~/.agents/skills/"$s"
+done
+for a in practical-work/agents/pw-*.md; do
+  ln -s "$(pwd)/$a" ~/.pi/agent/agents/"$(basename "$a")"
+done
+```
+
+Окружение для сборки docx (раз на проект):
+
+```bash
+uv venv .venv && uv pip install --python .venv/bin/python python-docx
+```

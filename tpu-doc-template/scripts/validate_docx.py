@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""validate_docx.py - программная проверка чек-листа аудита tpu-doc-template.
+
+Читает собранный .docx и проверяет оформление по чек-листу скилла:
+страница, титульник, стили, перечисления (объекты списков), подписи
+«Таблица/Рисунок/Листинг N.M – …», таблицы, листинги, формулы, источники
+(numId 93) и ссылки [N]. Не смотрит содержание - только оформление.
+
+Использование:
+    validate_docx.py <document.docx> [--template-meta]
+
+Возвращает 0, если чек-лист пройден; иначе печатает нарушения и
+возвращает 1. ПРЕДУПРЕЖДЕНИЕ не ломает сборку, ОШИБКА - ломает.
+"""
+import os
+import re
+import sys
+
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+from lxml import etree
+
+CENTER = WD_ALIGN_PARAGRAPH.CENTER
+M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+EN_DASH = '\u2013'
+EM_DASH = '\u2014'
+BOOKMARK = 'TPU_BODY_START'
+KNOWN_NUM_IDS = {'90', '93'}  # маркер «–» и источники (без перезапуска)
+
+CAPTION_RE = re.compile(
+    r'^(Таблица|Рисунок|Листинг)\s+(\d+)\.(\d+)\s*[–-]\s*(\S.*)$')
+
+errors = []
+warnings = []
+
+
+def err(msg):
+    errors.append(msg)
+
+
+def warn(msg):
+    warnings.append(msg)
+
+
+STYLE_NAMES = {}  # style_id -> name, заполняется при validate()
+
+
+def style_name_by_id(doc, style_id):
+    if not STYLE_NAMES:
+        for s in doc.styles:
+            STYLE_NAMES[s.style_id] = s.name
+    return STYLE_NAMES.get(style_id, style_id)
+
+
+def iter_body_between(body, start_el):
+    """Элементы тела после start_el до sectPr."""
+    node = start_el.getnext()
+    while node is not None and node.tag != qn('w:sectPr'):
+        yield node
+        node = node.getnext()
+
+
+def para_num_id(p):
+    num_id = p._p.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId'))
+    return num_id.get(qn('w:val')) if num_id is not None else None
+
+
+def validate(path):
+    doc = Document(path)
+    body = doc.element.body
+
+    start_el = None
+    for bs in body.iter(qn('w:bookmarkStart')):
+        if bs.get(qn('w:name')) == BOOKMARK:
+            start_el = bs.getparent()
+            break
+    if start_el is None:
+        err(f'нет закладки {BOOKMARK} - это не сборка от template.docx ТПУ')
+        return
+
+    title_paras = []
+    node = body[0]
+    while node is not start_el:
+        if node.tag == qn('w:p'):
+            title_paras.append(node)
+        node = node.getnext()
+    body_els = list(iter_body_between(body, start_el))
+
+    # --- 1. страница ---
+    sec = doc.sections[0]
+    margins = (sec.left_margin.twips, sec.right_margin.twips,
+               sec.top_margin.twips, sec.bottom_margin.twips)
+    if margins != (1701, 850, 1134, 1134):
+        err(f'поля страницы {margins} - требуются 3/1,5/2/2 см')
+    if (sec.page_width.twips, sec.page_height.twips) != (11906, 16838):
+        err('страница не A4 книжная')
+    if sec._sectPr.find(qn('w:titlePg')) is None:
+        err('нет titlePg - номер страницы попал на титульник')
+
+    # --- 2. плейсхолдеры и демо-галерея ---
+    all_text = '\n'.join(p.text for p in doc.paragraphs)
+    if '{{' in all_text:
+        leftovers = sorted(set(re.findall(r'\{\{(\w+)\}\}', all_text)))
+        err('титульник не заполнен: ' + ', '.join('{{%s}}' % k
+                                                  for k in leftovers))
+    if 'Демо-' in all_text:
+        err('в документе осталась демо-галерея шаблона')
+
+    # --- 3. титульник: ключевые строки заполнены ---
+    title_text = '\n'.join(p.text for p in title_paras)
+    for pattern, what in (
+            (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\{\{', 'номер работы'),
+            (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\s*$', 'номер работы'),
+            (r'дисциплина "\s*"', 'дисциплина'),
+            (r'Студент группы\s*_+', 'группа/студент'),
+    ):
+        if re.search(pattern, title_text):
+            err(f'титульник: не заполнено {what}')
+    if 'ОТЧЕТ' not in title_text:
+        warn('титульник: нет слова ОТЧЕТ')
+
+    # --- 4. длинное тире и плейсхолдеры в теле ---
+    for el in body_els:
+        if el.tag == qn('w:p'):
+            texts = [t.text or '' for t in el.iter(qn('w:t'))]
+            joined = ''.join(texts)
+            if EM_DASH in joined:
+                err(f'длинное тире U+2014 в тексте: {joined[:50]!r}')
+        elif el.tag == qn('w:tbl'):
+            for t in el.iter(qn('w:t')):
+                if EM_DASH in (t.text or ''):
+                    err(f'длинное тире U+2014 в таблице: {t.text[:40]!r}')
+
+    # --- 5. заголовки ---
+    h1_count = 0
+    section_of = {}  # номер раздела (по счёту нумерованных H1)
+    for el in body_els:
+        if el.tag != qn('w:p'):
+            continue
+        style = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+        style_id = style.get(qn('w:val')) if style is not None else ''
+        text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
+        if style_id in ('1', 'Heading1') and text \
+                and para_num_id_from_el(el) != '0':
+            h1_count += 1
+        if re.match(r'^\d+(\.\d+)*[.\s]', text) and style_id in (
+                '1', '20', '3', 'Heading1', 'Heading2', 'Heading3'):
+            err(f'заголовок с номером, набранным текстом: {text[:40]!r}')
+
+    # --- 6. перечисления: объекты списков с правильными отступами ---
+    num_ids_used = {}
+    list_block_order = []
+    prev_num = None
+    for el in body_els:
+        if el.tag != qn('w:p'):
+            continue
+        num_id = para_num_id_from_el(el)
+        if num_id in (None, '0'):
+            prev_num = None
+            continue
+        num_ids_used.setdefault(num_id, 0)
+        num_ids_used[num_id] += 1
+        if num_id != prev_num:
+            list_block_order.append(num_id)
+            prev_num = num_id
+        ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
+        left = ind.get(qn('w:left')) if ind is not None else None
+        first = ind.get(qn('w:firstLine')) if ind is not None else None
+        if left != '0' or first != '709':
+            err(f'пункт перечисления с отступами left={left}, '
+                f'firstLine={first} - требуются 0 и 709 (1,25 см)')
+        text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
+        if num_id in ('90', '93') and re.match(r'^[-–]\s|\d+[.)]\s', text):
+            err(f'маркер набран текстом в пункте списка: {text[:30]!r}')
+
+    # нумерованные/буквенные перечисления - каждый блок со своим numId
+    repeated = [n for n in set(list_block_order)
+                if list_block_order.count(n) > 1 and n not in KNOWN_NUM_IDS]
+    if repeated:
+        err('один numId используется в нескольких перечислениях '
+            f'({", ".join(sorted(repeated))}) - счётчик продолжится, '
+            'а не начнётся с 1')
+
+    # --- 7. подписи и нумерация объектов ---
+    seen_numbers = {'Таблица': [], 'Рисунок': [], 'Листинг': []}
+    els_p = [e for e in body_els]
+    for pos, el in enumerate(els_p):
+        if el.tag != qn('w:p'):
+            continue
+        text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
+        m = CAPTION_RE.match(text)
+        if not m:
+            if re.match(r'^(Таблица|Рисунок|Листинг)\s', text) \
+                    and not CAPTION_RE.match(text):
+                err(f'подпись не в формате «{text.split()[0]} N.M – Название»:'
+                    f' {text[:50]!r}')
+            continue
+        word, n1, n2, _ = (m.group(1), int(m.group(2)),
+                           int(m.group(3)), m.group(4))
+        full = f'{n1}.{n2}'
+        seen_numbers[word].append((n1, n2))
+        if n1 > h1_count:
+            err(f'{word} {full}: раздела {n1} нет (нумерованных H1 '
+                f'{h1_count})')
+        expected_style = 'Таблицы' if word in ('Таблица', 'Листинг') \
+            else 'Рисунок'
+        style = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+        style_id = style.get(qn('w:val')) if style is not None else ''
+        style_name = style_name_by_id(doc, style_id)
+        if style_name != expected_style:
+            err(f'подпись {word} {full}: стиль {style_name!r}, требуется '
+                f'{expected_style!r}')
+        nxt = next_el(els_p, pos)
+        prv = prev_el(els_p, pos)
+        if word in ('Таблица', 'Листинг'):
+            if nxt is None or nxt.tag != qn('w:tbl'):
+                err(f'подпись {word} {full} не примыкает к таблице сверху')
+        else:  # Рисунок - подпись ПОД картинкой
+            if prv is None or prv.tag != qn('w:p') or not has_drawing(prv) \
+                    and not is_placeholder(prv):
+                err(f'подпись Рисунок {full} не под картинкой/плейсхолдером')
+    for word, nums in seen_numbers.items():
+        uniq = set(nums)
+        if len(uniq) != len(nums):
+            err(f'повторяющиеся номера {word}: '
+                + ', '.join(f'{a}.{b}' for a, b in
+                            sorted(n for n in nums if nums.count(n) > 1)))
+        by_section = {}
+        for a, b in nums:
+            by_section.setdefault(a, []).append(b)
+        for a, bs in by_section.items():
+            if bs != list(range(1, len(bs) + 1)):
+                err(f'{word}: нумерация в разделе {a} не последовательна: '
+                    f'{sorted(bs)}')
+
+    # --- 8. ссылки на объекты в тексте ---
+    body_text = ' '.join(
+        ''.join(t.text or '' for t in el.iter(qn('w:t')))
+        for el in body_els if el.tag == qn('w:p'))
+    for word, re_word in (('Таблица', r'таблиц[аеыу]\s+(\d+\.\d+)'),
+                          ('Рисунок', r'рисун\w*\s+(\d+\.\d+)'),
+                          ('Листинг', r'листинг\w*\s+(\d+\.\d+)')):
+        for ref in re.findall(re_word, body_text, re.I):
+            a, b = ref.split('.')
+            if (int(a), int(b)) not in seen_numbers.get(word, []) \
+                    and word != 'Листинг':
+                err(f'ссылка «{ref}» на {word.lower()}, которого нет')
+
+    # --- 9. таблицы: стиль, ширина, ячейки ---
+    for pos, el in enumerate(els_p):
+        if el.tag != qn('w:tbl'):
+            continue
+        tbl_w = el.find(qn('w:tblPr') + '/' + qn('w:tblW'))
+        if tbl_w is None or tbl_w.get(qn('w:type')) != 'pct' \
+                or tbl_w.get(qn('w:w')) != '5000':
+            warn('таблица не на всю ширину текстового поля (pct 5000)')
+        style = el.find(qn('w:tblPr') + '/' + qn('w:tblStyle'))
+        style_id = style.get(qn('w:val')) if style is not None else ''
+        if style_name_by_id(doc, style_id) != 'Table Grid':
+            err('таблица не Table Grid')
+        rows = el.findall(qn('w:tr'))
+        cell_style_names = set()
+        for p_el in el.iter(qn('w:p')):
+            pstyle = p_el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+            sid = pstyle.get(qn('w:val')) if pstyle is not None else ''
+            cell_style_names.add(style_name_by_id(doc, sid))
+        is_listing = cell_style_names <= {'Код'} and 'Код' in cell_style_names
+        for r, tr in enumerate(rows):
+            for tc in tr.findall(qn('w:tc')):
+                for p in tc.findall(qn('w:p')):
+                    pstyle = p.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+                    sid = pstyle.get(qn('w:val')) if pstyle is not None \
+                        else ''
+                    name = style_name_by_id(doc, sid)
+                    if is_listing:
+                        if name != 'Код':
+                            err('листинг: абзац не стилем Код')
+                    elif name != 'Таблицы':
+                        err(f'ячейка таблицы: абзац не стилем Таблицы '
+                            f'({name!r})')
+                    for run_el in p.findall(qn('w:r')):
+                        sz = run_el.find(qn('w:rPr') + '/' + qn('w:sz'))
+                        if sz is not None and sz.get(qn('w:val')) != '24' \
+                                and not is_listing:
+                            err('в ячейке таблицы текст не 12 pt')
+
+    # --- 10. формулы: табуляции и номер ---
+    sec = doc.sections[0]
+    text_width = (sec.page_width.twips - sec.left_margin.twips
+                  - sec.right_margin.twips)
+    for el in body_els:
+        if el.tag != qn('w:p') \
+                or el.find(f'{{{M_NS}}}oMath') is None:
+            continue
+        ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
+        first = ind.get(qn('w:firstLine')) if ind is not None else '709'
+        if first not in ('0', None):
+            err('формула: не снят отступ первой строки')
+        text = ''.join(t.text or '' for t in el.iter(qn('w:t')))
+        if not re.search(r'\(\d+\.\d+\)\s*$', text):
+            warn('формула без номера (N.M) у правого края')
+
+    # --- 11. картинки: по центру, без отступа ---
+    for el in body_els:
+        if el.tag != qn('w:p') or not has_drawing(el):
+            continue
+        jc = el.find(qn('w:pPr') + '/' + qn('w:jc'))
+        if jc is None or jc.get(qn('w:val')) != 'center':
+            err('картинка не по центру')
+        ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
+        first = ind.get(qn('w:firstLine')) if ind is not None else None
+        if first not in ('0', None):
+            err('картинка: не снят отступ первой строки')
+
+    # --- 12. источники и ссылки [N] ---
+    src_paras = [el for el in body_els if el.tag == qn('w:p')
+                 and para_num_id_from_el(el) == '93']
+    if src_paras:
+        for el in src_paras:
+            text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
+            if re.match(r'^\d+[.)]\s', text):
+                err(f'источник с номером, набранным текстом: {text[:40]!r}')
+    cited = [int(n) for n in re.findall(r'\[(\d+)\]', body_text)]
+    n_src = len(src_paras)
+    if n_src:
+        if cited and max(cited) > n_src:
+            err(f'ссылки [N] дальше списка источников: max [{max(cited)}], '
+                f'источников {n_src}')
+        first_seen = []
+        for n in cited:
+            if n not in first_seen:
+                first_seen.append(n)
+        if first_seen != sorted(first_seen):
+            warn(f'источники должны идти в порядке первого упоминания; '
+                 f'сейчас: {first_seen}')
+        uncited = [n for n in range(1, n_src + 1) if n not in cited]
+        if uncited:
+            warn(f'источники без ссылок в тексте: {uncited}')
+    elif cited:
+        err('есть ссылки [N], но списка источников нет')
+
+    # --- 13. нижний колонтитул с номером страницы ---
+    footer = sec.footer
+    footer_xml = footer._element.xml if footer._element is not None else ''
+    if 'PAGE' not in footer_xml and footer.is_linked_to_previous:
+        warn('в нижнем колонтитуле нет поля PAGE (номер страницы)')
+
+    return len(errors)
+
+
+def para_num_id_from_el(el):
+    num_id = el.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId'))
+    return num_id.get(qn('w:val')) if num_id is not None else None
+
+
+def next_el(els, pos):
+    return els[pos + 1] if pos + 1 < len(els) else None
+
+
+def prev_el(els, pos):
+    return els[pos - 1] if pos > 0 else None
+
+
+def has_drawing(p_el):
+    return p_el.find('.//' + qn('w:drawing')) is not None
+
+
+def is_placeholder(p_el):
+    text = ''.join(t.text or '' for t in p_el.iter(qn('w:t')))
+    return 'Место для фото' in text
+
+
+if __name__ == '__main__':
+    if not sys.argv[1:]:
+        print(__doc__)
+        sys.exit(2)
+    result = validate(sys.argv[1])
+    for w in warnings:
+        print(f'ПРЕДУПРЕЖДЕНИЕ: {w}', file=sys.stderr)
+    for e in errors:
+        print(f'ОШИБКА: {e}', file=sys.stderr)
+    if errors:
+        print(f'\nчек-лист не пройден: {len(errors)} ошибок',
+              file=sys.stderr)
+    else:
+        print('чек-лист пройден: оформление соответствует шаблону ТПУ',
+              file=sys.stderr)
+    sys.exit(1 if errors else 0)
