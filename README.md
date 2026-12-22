@@ -27,3 +27,36 @@ cp -r tpu-doc-template ~/.agents/skills/
 # или
 ln -s "$(pwd)/tpu-doc-template" ~/.agents/skills/tpu-doc-template
 ```
+
+### `practical-work`
+
+Оркестратор-воркфлоу отчёта по методичке: практические (ПР) и лабораторные
+(ЛБ) работы — от PDF-методички до проверенного `.docx`. Сессия работает
+оркестратором: держит дерево решений, СТОПы (раунды расчётных развилок,
+приёмка черновика) и детерминированные гейты, исполнение отдаёт ролевым
+субагентам через pi-subagents.
+
+- **SKILL.md** — фазы: `pw-analyst` разбирает методичку (pymupdf, формулы
+  по картинкам страниц), `pw-drafter` пишет черновик `.md`, `pw-editor`
+  гонит humanizer-ru (аудит+правка и слепая проверка), `pw-builder`
+  собирает docx через WordCraft MCP (стили tpu-doc-template, один писатель,
+  self-гейт, рендеры). Гейты оркестратора — `lint.py` (ноль ERROR)
+  и `docx_check.py` (ноль нарушений).
+- **scripts/docx_check.py** — механический гейт docx: остатки
+  плейсхолдеров EQ/SUB, allow-маркеры из .md, эффективный pageBreakBefore
+  (режим `--no-page-breaks` для ЛБ/ПР: прямой prop перебивает зашитый
+  в стиль разрыв), en dash в подписях. Exit 0 — чисто.
+- **agents/** — определения субагентов (`pw-*.md`); живут не в скиллах,
+  а в `~/.pi/agent/agents/`. pw-builder — единственный с MCP-доступом,
+  только фоновый запуск (`async: true`): шлюз `mcp` — extension-тулза,
+  foreground-дети ambient-расширения не грузят.
+
+Зависимости: скиллы humanizer-ru, tpu-doc-template, wordcraft-gotchas;
+расширение pi-subagents; WordCraft MCP.
+
+**Установка:**
+
+```bash
+cp -r practical-work ~/.agents/skills/
+cp practical-work/agents/pw-*.md ~/.pi/agent/agents/
+```
