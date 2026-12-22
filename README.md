@@ -20,13 +20,27 @@
 Шаблон извлечён из реальной выпускной квалификационной работы ТПУ
 (Инженерная школа неразрушающего контроля и безопасности).
 
-**Установка:**
+**Установка** (каталоги в `~/.agents/skills/` — симлинки в этот репозиторий:
+правишь в репо — скиллы обновляются сами):
 
 ```bash
-cp -r tpu-doc-template ~/.agents/skills/
-# или
 ln -s "$(pwd)/tpu-doc-template" ~/.agents/skills/tpu-doc-template
+ln -s "$(pwd)/practical-work" ~/.agents/skills/practical-work
+ln -s "$(pwd)/wordcraft-gotchas" ~/.agents/skills/wordcraft-gotchas
+for a in practical-work/agents/pw-*.md; do
+  ln -s "$(pwd)/$a" ~/.pi/agent/agents/"$(basename "$a")"
+done
 ```
+
+### `wordcraft-gotchas`
+
+Операционные грабли WordCraft MCP для правки docx: write-root, batch-тулза,
+select-паттерны, стили и списки, таблицы, формулы (плейсхолдеры EQ/SUB →
+`insert.equation`), канал вызова команд (шлюз `mcp`, не `mcp:`-селектор —
+deferred-сервер детям прямые тулзы не отдаёт) и невидимые для
+`styles.manage` разрывы страниц, зашитые в стиль (детект — распаковка OOXML:
+`word/styles.xml` + `word/document.xml`). Формат: одна грабля — одна строка,
+сгруппированы по объекту; читать перед любой сессией правки docx.
 
 ### `practical-work`
 
@@ -53,10 +67,3 @@ ln -s "$(pwd)/tpu-doc-template" ~/.agents/skills/tpu-doc-template
 
 Зависимости: скиллы humanizer-ru, tpu-doc-template, wordcraft-gotchas;
 расширение pi-subagents; WordCraft MCP.
-
-**Установка:**
-
-```bash
-cp -r practical-work ~/.agents/skills/
-cp practical-work/agents/pw-*.md ~/.pi/agent/agents/
-```
