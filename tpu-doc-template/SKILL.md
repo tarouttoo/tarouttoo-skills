@@ -68,6 +68,20 @@ description: >
 по ширине, с абзацного отступа 1,25 см. В `template.docx` это показано
 на демо-странице «Демо-раздел без номера».
 
+## Лабораторные и практические работы
+
+Для лабораторных (ЛБ) и практических (ПР) работ документ собирается по
+основному скиллу, с двумя отличиями:
+
+- **Заголовки без разрыва страницы.** Разделы идут сплошным потоком:
+  после копирования `template.docx` снять pageBreakBefore у каждого
+  `Heading 1` — `para.pageBreakBefore {value:false}`; `Heading 2/3`
+  остаются как есть.
+- **Финальный заголовок — «Вывод».** Последний раздел озаглавлен
+  «Вывод» (не «Заключение»): стиль `Heading 1` с подавленной
+  нумерацией, вид как у нумерованных заголовков — по ширине,
+  с абзацного отступа 1,25 см, строчными с прописной первой.
+
 ## Правила по объектам
 
 ### Перечисления (важно!)
@@ -154,13 +168,15 @@ description: >
 
 | Действие | Команда |
 |---|---|
-| Применить стиль | `wordcraft_execute {command:"para.style", params:{style:"Heading 2"}}` (или `para.normal`, `para.heading1`…) |
-| Заголовки | `para.heading1`, `para.heading2`, `para.heading3` |
-| Заголовок без номера (служебный) | `para.heading1` → `para.numbering {off:true}` → `format.allCaps` → `para.align {value:"center"}` → `para.indents {left:0, firstLine:0}` |
+| Применить стиль | `wordcraft_execute {command:"para.style", params:{style:"Heading 2"}}` (или `para.normal`); `para.heading1/2/3` стили шаблона не находят - только `para.style` по имени, карту имён/id даёт `styles.list` |
+| Заголовки | `para.style {style:"Heading 1"}`, `"Heading 2"`, `"Heading 3"` |
+| Заголовок без номера (служебный) | `para.style {style:"Heading 1"}` → `para.numbering {off:true}` → `format.allCaps` → `para.align {value:"center"}` → `para.indents {left:0, firstLine:0}` |
+| Снять разрыв H1 (ЛБ/ПР) | `para.pageBreakBefore {value:false}` на каждом `Heading 1` |
+| Заголовок «Вывод» (ЛБ/ПР) | `para.style {style:"Heading 1"}` → `para.numbering {off:true}`; вид нумерованного заголовка сохраняется (без allCaps/центра/сброса отступа) |
 | Таблица со стилем | `wordcraft_insert_table {values, header:true, style:"Table Grid"}`, затем выделить её и `format.size {size:12}` |
 | Картинка по центру | `insert.picture {path, width}`, затем `para.align {value:"center"}` и снять отступ: `para.indents {left:0, firstLine:0}` |
 | Подпись по разделам | `references.caption {label:"Рисунок", chapter:1, separator:"–", position:"below"}` либо вручную текстом + `para.style {style:"Рисунок"}` |
-| Формула с номером | `para.tabs {set:[{pos:234, align:"center"},{pos:468, align:"right"}]}` (в pt: 8,25 см ≈ 234 pt; 16,5 см ≈ 468 pt) + `insert.equation {latex, display:false}` |
+| Формула с номером | `para.tabs {set:[{pos:234, align:"center"},{pos:468, align:"right"}]}` (в pt: 8,25 см ≈ 234 pt; 16,5 см ≈ 468 pt) + `insert.equation {latex, display:false}`; правка готовой формулы - `equation.set {latex}` по выделению диапазона |
 | Текст листинга | `wordcraft_insert_table {values:[[код]], style:"Table Grid"}` (1 × 1), затем строки кода в ячейке → `para.style {style:"Код"}` |
 | Перечисления | `para.bullets {kind:"–"}` (или «1)», «а)») на всех пунктах, затем `para.indents {left:0, firstLine:35.4}` на каждом пункте |
 | Проверка результата | `wordcraft_render_page`, `wordcraft_inspect_document` (смотреть `style` и `props` блоков) |
@@ -170,6 +186,15 @@ description: >
 стили. Исключения с прямым форматированием: размер 12 pt в ячейках
 таблицы, табуляции формулы, центрирование картинки.
 
+Прямое форматирование наследуется по цепочке Enter — центрирование и
+табуляции уезжают в последующие абзацы (табуляции формул ломают заголовки).
+После блока нестандартного форматирования чистить абзацы `para.set` по
+диапазону; детали — скилл `wordcraft-gotchas` (разделы «Формулы и
+уравнения», «Наследование форматирования»). Перед сохранением:
+`wordcraft_get_text` и grep по остаткам плейсхолдеров `EQ\d`/`SUB\d` и
+маркеров `<!-- allow:`; страницы с формулами и заголовками проверить
+`wordcraft_render_page` (scale 1.3–1.4).
+
 ## Чек-лист аудита (проверка чужого черновика)
 
 1. Поля страницы 30/15/20/20 мм; номер страницы внизу по центру.
@@ -178,7 +203,14 @@ description: >
    после номеров; `Heading 1` начинается с новой страницы; нумерованные
    H1 — по ширине, с абзацного отступа 1,25 см, строчными с прописной
    первой; ненумеруемые служебные (Реферат, Введение, Заключение,
-   Приложения…) — по центру, ПРОПИСНЫМИ, без номера.
+   Приложения…) — по центру, ПРОПИСНЫМИ, без номера. Для ЛБ/ПР —
+   исключения из «Лабораторных и практических работ»: H1 без разрыва
+   страницы, финальный заголовок «Вывод» как у нумерованных. Разрывы у
+   заголовков проверять распаковкой OOXML, а не инспекцией: python-ом
+   (`unzip` в системе нет) посчитать `pageBreakBefore` в
+   `word/styles.xml` (зашитые в стиль) и в `word/document.xml` (прямые
+   props) — `styles.manage` и props абзацев разрыв в стиле не показывают
+   (детали — скилл `wordcraft-gotchas`).
 4. Каждая картинка — отдельный центрированный абзац; подпись под ней
    отдельным абзацем `Рисунок`, формат `Рисунок N.M – Название`.
 5. Подпись каждой таблицы над ней, стиль `Таблицы`, формат
