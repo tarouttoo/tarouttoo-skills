@@ -5,7 +5,11 @@
 (плейсхолдеры {{KEY}}) + тело по именованным стилям шаблона.
 
 Использование:
-    md2tpu_docx.py <input.md> <output.docx> [--pdf] [--title-profile путь]
+    md2tpu_docx.py <input.md> <output.docx> [--pdf] [--title-profile путь] [--pr]
+
+    --pr  режим практической/лабораторной работы: без титульного листа
+          (титульник пользователь делает сам), разделы сплошным потоком
+          (разрыв Heading 1 гасится в стиле), поля титульника не нужны.
 
 Зависимости: python-docx. Окружение:
     uv venv .venv && uv pip install --python .venv/bin/python python-docx
@@ -308,6 +312,11 @@ class LatexParser:
             return '\\' + self.take()
         return '\\' + name
 
+    def parse_group(self, inner):
+        r"""Содержимое {...} разбирается как полный LaTeX: индексы и степени
+        внутри аргументов \frac/\sqrt - тоже структуры OMML, а не текст."""
+        return LatexParser(inner).parse()
+
     def parse(self):
         out = []
         while not self.eof():
@@ -316,8 +325,14 @@ class LatexParser:
                 tok = self.take()
                 base = out.pop() if out else '<m:r><m:t></m:t></m:r>'
                 arg = self.node(self.group())
-                tag = 'm:sSup' if tok == '^' else 'm:sSub'
-                out.append(f'<{tag}>{base}{arg}</{tag}>')
+                if tok == '^':
+                    # ECMA-376: sSup = (sSupPr?, e, sup)
+                    out.append(f'<m:sSup><m:e>{base}</m:e>'
+                               f'<m:sup>{arg}</m:sup></m:sSup>')
+                else:
+                    # ECMA-376: sSub = (sSubPr?, e, sub)
+                    out.append(f'<m:sSub><m:e>{base}</m:e>'
+                               f'<m:sub>{arg}</m:sub></m:sSub>')
             elif c == '\\':
                 out.append(self.node(self.command()))
             elif c in '{}':
@@ -346,15 +361,15 @@ class LatexParser:
         if name in OPS:
             return self.run(' ' + OPS[name] + ' ')
         if name in ('frac', 'dfrac', 'tfrac'):
-            num = self.node(self.group())
-            den = self.node(self.group())
+            num = self.parse_group(self.group())
+            den = self.parse_group(self.group())
             return f'<m:f><m:num>{num}</m:num><m:den>{den}</m:den></m:f>'
         if name == 'sqrt':
-            arg = self.node(self.group())
+            arg = self.parse_group(self.group())
             return ('<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>'
                     '<m:deg/><m:e>' + arg + '</m:e></m:rad>')
         if name in ('vec', 'bar', 'hat', 'dot'):
-            arg = self.node(self.group())
+            arg = self.parse_group(self.group())
             acc = {'vec': '\u20d7', 'bar': '\u0305', 'hat': '\u0302',
                    'dot': '\u0307'}[name]
             return ('<m:acc><m:accPr><m:chr m:val="' + acc + '"/></m:accPr>'
@@ -462,11 +477,32 @@ def image_width(path):
 
 
 # ------------------------------------------------------------------ сборка
-def build(md_path, out_path, fields):
+def build(md_path, out_path, fields, pr=False):
     shutil.copy(TEMPLATE, out_path)
     doc = Document(out_path)
 
     body = doc.element.body
+    if pr:
+        # ПР/ЛБ: убрать и титульник, и демо-галерею - тело пишется с нуля
+        # (python-docx вставляет новые абзацы перед sectPr, порядок сохранится).
+        for node in list(body):
+            if node.tag != qn('w:sectPr'):
+                body.remove(node)
+        # без титульной страницы номер нужен и на первой: titlePg долой
+        doc.sections[0].different_first_page_header_footer = False
+        # разделы сплошным потоком: разрыв гасится в стиле Heading 1
+        doc.styles['Heading 1'].paragraph_format.page_break_before = False
+        text, _ = read_md(md_path)
+        blocks = parse_md(text)
+        md_dir = os.path.dirname(os.path.abspath(md_path))
+        sec = doc.sections[0]
+        text_width = (sec.page_width.twips - sec.left_margin.twips
+                      - sec.right_margin.twips)
+        for idx, block in enumerate(blocks):
+            emit_block(doc, block, None, -(-text_width // 2), text_width,
+                       md_dir, idx, blocks, pr=True)
+        return doc
+
     bookmark_par = None
     for bs in body.iter(qn('w:bookmarkStart')):
         if bs.get(qn('w:name')) == 'TPU_BODY_START':
@@ -509,7 +545,7 @@ def build(md_path, out_path, fields):
         anchor = emit_block(doc, block, anchor, tab_center, tab_right,
                             md_dir, idx, blocks)
 
-    if not fields:
+    if not fields and not pr:
         err('титульник: нет полей заполнения (front-matter или титул.yaml)')
     return doc
 
@@ -527,9 +563,16 @@ def caption_paragraph(doc, text, style):
 
 
 def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
-               blocks):
+               blocks, pr=False):
     def place(par):
-        return move_after(par._p, anchor)
+        # anchor None (режим --pr): абзац уже добавлен в конец тела, не двигаем
+        return move_after(par._p, anchor) if anchor is not None else par._p
+
+    def mv(el, prev):
+        if anchor is None or prev is None:
+            return el
+        prev.addnext(el)
+        return el
 
     kind = block[0]
 
@@ -544,6 +587,11 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             p.alignment = CENTER
             run = p.add_run(text)
             run.font.all_caps = True
+        elif pr and text.strip() == 'Вывод':
+            # ЛБ/ПР: финальный раздел без номера, вид нумерованного
+            # заголовка (по ширине, с абзацного отступа) сохраняется
+            set_num_pr(p, 0)
+            p.add_run(text)
         else:
             if CAPTION_RE.match(text) or re.match(r'^\d', text):
                 warn(f'заголовок начинается с номера/подписи - автонумерация '
@@ -567,7 +615,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                                   style='Normal')
             set_num_pr(p, BULLET_NUM_ID)
             set_indents(p)
-            prev = move_after(p._p, prev)
+            prev = mv(p._p, prev)
         return prev
 
     if kind in ('num', 'let'):
@@ -579,7 +627,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                                   style='Normal')
             set_num_pr(p, num_id)
             set_indents(p)
-            prev = move_after(p._p, prev)
+            prev = mv(p._p, prev)
         return prev
 
     if kind == 'sources':
@@ -593,7 +641,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                                   style='Normal')
             set_num_pr(p, SOURCES_NUM_ID)
             set_indents(p)
-            prev = move_after(p._p, prev)
+            prev = mv(p._p, prev)
         return prev
 
     if kind == 'table':
@@ -602,7 +650,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         if caption:
             cp = caption_paragraph(doc, fix_dash(caption, 'подпись'),
                                    'Таблицы')
-            prev = move_after(cp._p, prev)
+            prev = mv(cp._p, prev)
         else:
             warn('таблица без подписи «Таблица N.M – Название» над ней')
         if not rows:
@@ -622,7 +670,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                     p.alignment = CENTER
                 else:
                     p.alignment = LEFT
-        return move_after(table._tbl, prev)
+        return mv(table._tbl, prev)
 
     if kind == 'img':
         _, _alt, path = block
@@ -658,7 +706,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         if caption:
             cp = caption_paragraph(doc, fix_dash(caption, 'подпись'),
                                    'Таблицы')
-            prev = move_after(cp._p, prev)
+            prev = mv(cp._p, prev)
         else:
             warn('листинг без подписи «Листинг N.M – Название» над ним')
         table = doc.add_table(rows=1, cols=1, style='Table Grid')
@@ -670,7 +718,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             first.add_run(code_lines[0])
             for line in code_lines[1:]:
                 cell.add_paragraph(line, style='Код')
-        return move_after(table._tbl, prev)
+        return mv(table._tbl, prev)
 
     if kind == 'formula':
         _, latex, tag = block
@@ -725,11 +773,12 @@ def main():
     if '--title-profile' in args:
         profile = args[args.index('--title-profile') + 1]
 
+    pr = '--pr' in args
     _, front = read_md(md_path)
-    fields = dict(load_title_profile(md_path, profile))
-    fields.update(front)
+    fields = {} if pr else dict(load_title_profile(md_path, profile))
+    fields.update(front or {})
 
-    doc = build(md_path, out_path, fields)
+    doc = build(md_path, out_path, fields, pr=pr)
     doc.save(out_path)
 
     if pdf:
