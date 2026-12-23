@@ -16,8 +16,12 @@
 - остатки плейсхолдеров формул EQ<цифры>/SUB<цифры> в тексте;
 - маркеры жанровых исключений <!-- allow:NN -->, утёкшие из .md в docx;
 - эффективный pageBreakBefore (с --no-page-breaks);
-- в подписях «Таблица/Рисунок/Листинг N.M …» разделитель - en dash «–»
-  (не дефис «-», не em dash «—», не пропуск).
+- в подписях «Таблица/Рисунок/Листинг N …» разделитель - en dash «–»
+  (не дефис «-», не em dash «—», не пропуск);
+- нумерация сквозная и по порядку: подписи «N – …» (без точки, не N.M)
+  по каждому типу и номера формул «(N)» у правого края;
+- граница нумерации «Ход работы»: до него все H1 без номера и без H2/H3,
+  после - нумерованные H1 (кроме «Вывод» - он без номера).
 """
 import re
 import sys
@@ -25,6 +29,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+M_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 TEXT_PARTS = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml")
 # Без хвостовой границы: в джойне текстов EQ99 склеивается с кириллицей следующего
 # абзаца (EQ99Цель), а \b её не пропускает. Начальный guard отсекает PREQ31 и т.п.
@@ -76,11 +81,11 @@ def style_pbb(styles, sid):
 
 
 def paragraphs(zf):
-    """(styleId, прямой pageBreakBefore True/False/None, текст) по document.xml."""
+    """(styleId, прямой pageBreakBefore, numId абзаца, текст) по document.xml."""
     root = ET.fromstring(zf.read("word/document.xml"))
     for p in root.iter(W + "p"):
         ppr = p.find(W + "pPr")
-        style, pbb = None, None
+        style, pbb, num = None, None, None
         if ppr is not None:
             ps = ppr.find(W + "pStyle")
             if ps is not None:
@@ -88,8 +93,11 @@ def paragraphs(zf):
             pb = ppr.find(W + "pageBreakBefore")
             if pb is not None:
                 pbb = onoff(pb)
+            nm = ppr.find(W + "numPr/" + W + "numId")
+            if nm is not None:
+                num = nm.get(W + "val")
         text = "".join(t.text or "" for t in p.iter(W + "t"))
-        yield style, pbb, text
+        yield style, pbb, num, text
 
 
 def main(argv):
@@ -119,8 +127,11 @@ def main(argv):
         for m in ALLOW_MARKER.finditer(full):
             violations.append(f"[маркеры] {name}: allow-маркер из .md: {m.group(0)!r}")
 
-    # Подписи и pageBreakBefore: по абзацам document.xml
-    for style, pbb, text in paragraphs(zf):
+    # Подписи, pageBreakBefore, граница нумерации: по абзацам document.xml
+    caption_nums = {}
+    paras = []
+    for style, pbb, num, text in paragraphs(zf):
+        paras.append((styles.get(style, {}).get("name") or "", num, text))
         m = CAPTION.match(text)
         if m and len(text.strip()) <= CAPTION_MAX_LEN:
             rest = text[m.end():].lstrip()
@@ -130,12 +141,68 @@ def main(argv):
                 violations.append(
                     f"[подписи] {m.group(1)} {m.group(2)}: разделитель {rest[0]!r} вместо en dash «–» "
                     f"| {text.strip()[:60]!r}")
+            if "." in m.group(2):
+                violations.append(
+                    f"[подписи] {m.group(1)} {m.group(2)}: в ПР/ЛБ нумерация сквозная - "
+                    f"«{m.group(1)} N – …» без точки и без номера раздела")
+            else:
+                caption_nums.setdefault(m.group(1), []).append(int(m.group(2)))
         if no_pb:
             eff = pbb if pbb is not None else style_pbb(styles, style)
             if eff:
                 sname = styles.get(style, {}).get("name") or style or "Normal"
                 violations.append(
                     f"[page-breaks] абзац стиля {sname} ({text.strip()[:40]!r}): pageBreakBefore включён")
+
+    # Сквозная нумерация подписей: 1, 2, 3... по каждому типу объекта
+    for word, nums in sorted(caption_nums.items()):
+        if nums != list(range(1, len(nums) + 1)):
+            violations.append(
+                f"[подписи] {word}: сквозная нумерация не по порядку: {nums}")
+
+    # Граница нумерации: «Ход работы» - последний ненумерованный H1
+    khod = next((i for i, (sname, _num, text) in enumerate(paras)
+                 if sname.lower() == "heading 1" and text.strip() == "Ход работы"),
+                None)
+    if khod is None:
+        violations.append(
+            "[заголовки] нет H1 «Ход работы» - границы нумерации нет")
+    else:
+        for sname, num, text in paras[:khod]:
+            t = text.strip()
+            if sname.lower() == "heading 1" and num not in ("0",):
+                violations.append(
+                    f"[заголовки] H1 до «Ход работы» должен быть без номера: {t[:40]!r}")
+            if sname.lower() in ("heading 2", "heading 3"):
+                violations.append(
+                    f"[заголовки] H2/H3 в ненумерованной части (до «Ход работы»): {t[:40]!r}")
+        for sname, num, text in paras[khod + 1:]:
+            t = text.strip()
+            if sname.lower() != "heading 1":
+                continue
+            if t == "Вывод":
+                if num not in ("0",):
+                    violations.append(
+                        "[заголовки] «Вывод» должен быть без номера (numId 0)")
+            elif num == "0":
+                violations.append(
+                    f"[заголовки] H1 после «Ход работы» без номера: {t[:40]!r}")
+
+    # Формулы: сквозные номера (N) у правого края, по порядку 1..K
+    fnums = []
+    for p in ET.fromstring(zf.read("word/document.xml")).iter(W + "p"):
+        if p.find(".//" + M_NS + "oMath") is None:
+            continue
+        text = "".join(t.text or "" for t in p.iter(W + "t"))
+        mnum = re.search(r"\((\d+)\)\s*$", text)
+        if mnum:
+            fnums.append(int(mnum.group(1)))
+        elif re.search(r"\(\d+\.\d+\)\s*$", text):
+            violations.append(
+                f"[формулы] номер N.M вместо сквозного N: ...{text.strip()[-14:]!r}")
+    if fnums and fnums != list(range(1, len(fnums) + 1)):
+        violations.append(
+            f"[формулы] сквозная нумерация не по порядку: {fnums}")
 
     print(f"docx_check {path}: {len(violations)} нарушен.")
     for v in violations:

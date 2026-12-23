@@ -89,6 +89,8 @@ def read_md(path):
         else:
             fields = parse_kv_block(text[3:end].splitlines())
             text = text[end + 4:].lstrip('\n')
+    # html-комментарии (в т.ч. <!-- allow:NN -->) в docx не переносятся
+    text = re.sub(r'<!--.*?-->', '', text, flags=re.S)
     return text, fields
 
 
@@ -266,6 +268,17 @@ def esc(t):
             .replace('>', '&gt;').replace('"', '&quot;'))
 
 
+# Рендер OMML как у Word: Cambria Math на каждом run, ctrlPr со шрифтом
+# и курсивом на структурах, кириллица прямым начертанием (ADR 0003).
+MATH_RPR = ('<w:rPr><w:rFonts w:ascii="Cambria Math" '
+            'w:hAnsi="Cambria Math"/></w:rPr>')
+MATH_CTRLPR = ('<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" '
+               'w:hAnsi="Cambria Math"/><w:i/></w:rPr></m:ctrlPr>')
+UPRIGHT = '<m:rPr><m:nor/><m:sty m:val="p"/></m:rPr>'
+FUNC_UPRIGHT = '<m:rPr><m:sty m:val="p"/></m:rPr>'
+CYR = re.compile(r'[а-яА-ЯёЁ]')
+
+
 class LatexParser:
     r"""Подмножество LaTeX -> OMML: \frac \sqrt ^ _ греческие, операторы."""
 
@@ -324,14 +337,16 @@ class LatexParser:
             if c in '^_':
                 tok = self.take()
                 base = out.pop() if out else '<m:r><m:t></m:t></m:r>'
-                arg = self.node(self.group())
+                arg = self.parse_group(self.group())
                 if tok == '^':
                     # ECMA-376: sSup = (sSupPr?, e, sup)
-                    out.append(f'<m:sSup><m:e>{base}</m:e>'
+                    out.append(f'<m:sSup><m:sSupPr>{MATH_CTRLPR}</m:sSupPr>'
+                               f'<m:e>{base}</m:e>'
                                f'<m:sup>{arg}</m:sup></m:sSup>')
                 else:
                     # ECMA-376: sSub = (sSubPr?, e, sub)
-                    out.append(f'<m:sSub><m:e>{base}</m:e>'
+                    out.append(f'<m:sSub><m:sSubPr>{MATH_CTRLPR}</m:sSubPr>'
+                               f'<m:e>{base}</m:e>'
                                f'<m:sub>{arg}</m:sub></m:sSub>')
             elif c == '\\':
                 out.append(self.node(self.command()))
@@ -341,14 +356,17 @@ class LatexParser:
                 j = self.i
                 while not self.eof() and self.peek() not in '^_\\{}':
                     self.take()
-                out.append(self.run(self.s[j:self.i]))
+                # без literal-пробелов: Word сам расставляет математические
+                # интервалы, пробелы из md дают двойной зазор (ADR 0003)
+                out.append(self.run(''.join(self.s[j:self.i].split())))
         return ''.join(out)
 
     @staticmethod
-    def run(text):
+    def run(text, upright=''):
         if not text:
             return ''
-        return (f'<m:r><m:t xml:space="preserve">{esc(text)}</m:t></m:r>')
+        return (f'<m:r>{upright}{MATH_RPR}'
+                f'<m:t xml:space="preserve">{esc(text)}</m:t></m:r>')
 
     def node(self, tok):
         if not tok:
@@ -359,38 +377,57 @@ class LatexParser:
         if name in GREEK:
             return self.run(GREEK[name])
         if name in OPS:
-            return self.run(' ' + OPS[name] + ' ')
+            return self.run(OPS[name])
         if name in ('frac', 'dfrac', 'tfrac'):
             num = self.parse_group(self.group())
             den = self.parse_group(self.group())
-            return f'<m:f><m:num>{num}</m:num><m:den>{den}</m:den></m:f>'
+            return (f'<m:f><m:fPr>{MATH_CTRLPR}</m:fPr>'
+                    f'<m:num>{num}</m:num><m:den>{den}</m:den></m:f>')
         if name == 'sqrt':
             arg = self.parse_group(self.group())
-            return ('<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>'
-                    '<m:deg/><m:e>' + arg + '</m:e></m:rad>')
+            return ('<m:rad><m:radPr><m:degHide m:val="1"/>' + MATH_CTRLPR
+                    + '</m:radPr><m:deg/><m:e>' + arg + '</m:e></m:rad>')
         if name in ('vec', 'bar', 'hat', 'dot'):
             arg = self.parse_group(self.group())
             acc = {'vec': '\u20d7', 'bar': '\u0305', 'hat': '\u0302',
                    'dot': '\u0307'}[name]
-            return ('<m:acc><m:accPr><m:chr m:val="' + acc + '"/></m:accPr>'
+            return ('<m:acc><m:accPr><m:chr m:val="' + acc + '"/>'
+                    + MATH_CTRLPR + '</m:accPr>'
                     '<m:e>' + arg + '</m:e></m:acc>')
         if name in ('left', 'right'):
             if self.peek() and self.peek() != '\\':
                 return self.run(self.take())
             return ''
         if name == 'text' or name == 'mathrm':
-            return self.run(self.group())
+            return self.run(self.group(), upright=UPRIGHT)
         if name in FUNCS:
-            return self.run(FUNCS[name] + ' ')
+            return self.run(FUNCS[name], upright=FUNC_UPRIGHT)
         if name in (',', ';', ':', ' ', 'quad', 'qquad'):
             return self.run(' ')
         warn(f'LaTeX: \\{name} не поддержана, вставлена как текст')
         return self.run(tok)
 
 
+def upright_cyrillic(omml):
+    """Кириллица в формуле - прямым начертанием (m:nor + m:sty p): латинские
+    переменные остаются курсивом, кириллические индексы и единицы - прямые
+    (ГОСТ 2.105; так было в бэкапе)."""
+    run_re = re.compile(r'<m:r>(<w:rPr><w:rFonts w:ascii="Cambria Math" '
+                        r'w:hAnsi="Cambria Math"/></w:rPr>)'
+                        r'<m:t xml:space="preserve">([^<]*)</m:t></m:r>')
+
+    def repl(m):
+        if not CYR.search(m.group(2)):
+            return m.group(0)
+        return (f'<m:r>{UPRIGHT}{m.group(1)}'
+                f'<m:t xml:space="preserve">{m.group(2)}</m:t></m:r>')
+    return run_re.sub(repl, omml)
+
+
 def latex_to_omml(latex):
     inner = LatexParser(latex).parse()
-    return f'<m:oMath xmlns:m="{M_NS}">{inner}</m:oMath>'
+    return (f'<m:oMath xmlns:m="{M_NS}" xmlns:w="{W_NS}">'
+            f'{upright_cyrillic(inner)}</m:oMath>')
 
 
 # ------------------------------------------------------------------ docx
@@ -462,8 +499,9 @@ def fix_dash(text, ctx):
     return text.replace(' - ', f' {EN_DASH} ')
 
 
+# N.M - обычные работы (номер по разделу); N - ЛБ/ПР (--pr): сквозной
 CAPTION_RE = re.compile(
-    r'^(Таблица|Рисунок|Листинг)\s+(\d+)\.(\d+)\s*[–-]\s*(.+)$')
+    r'^(Таблица|Рисунок|Листинг)\s+(\d+)(?:\.(\d+))?\s*[–-]\s*(.+)$')
 
 
 def image_width(path):
@@ -477,6 +515,31 @@ def image_width(path):
 
 
 # ------------------------------------------------------------------ сборка
+def pr_numbering_plan(blocks):
+    """ЛБ/ПР: план гашения нумерации H1. Без номера - все H1 до «Ход
+    работы» включительно (позиция, не имя: он - граница, обязателен) плюс
+    «Вывод». H2/H3 в ненумерованной части запрещены: автономер «N.M» там
+    повисает без номера родителя."""
+    khod_idx = None
+    for j, b in enumerate(blocks):
+        if b[0] == 'h1' and b[1].strip() == 'Ход работы':
+            khod_idx = j
+            break
+    if khod_idx is None:
+        err('ЛБ/ПР: нет раздела «# Ход работы» - граница нумерации '
+            'не найдена')
+        khod_idx = -1
+    unnumbered = set()
+    for j, b in enumerate(blocks):
+        if b[0] == 'h1':
+            if j <= khod_idx or b[1].strip() == 'Вывод':
+                unnumbered.add(j)
+        elif b[0] in ('h2', 'h3') and j < khod_idx:
+            err('ЛБ/ПР: H2/H3 внутри ненумерованного раздела '
+                f'(до «Ход работы»): {b[1][:40]!r}')
+    return unnumbered
+
+
 def build(md_path, out_path, fields, pr=False):
     shutil.copy(TEMPLATE, out_path)
     doc = Document(out_path)
@@ -494,13 +557,14 @@ def build(md_path, out_path, fields, pr=False):
         doc.styles['Heading 1'].paragraph_format.page_break_before = False
         text, _ = read_md(md_path)
         blocks = parse_md(text)
+        unnumbered = pr_numbering_plan(blocks)
         md_dir = os.path.dirname(os.path.abspath(md_path))
         sec = doc.sections[0]
         text_width = (sec.page_width.twips - sec.left_margin.twips
                       - sec.right_margin.twips)
         for idx, block in enumerate(blocks):
             emit_block(doc, block, None, -(-text_width // 2), text_width,
-                       md_dir, idx, blocks, pr=True)
+                       md_dir, idx, blocks, pr=True, unnumbered=unnumbered)
         return doc
 
     bookmark_par = None
@@ -563,7 +627,7 @@ def caption_paragraph(doc, text, style):
 
 
 def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
-               blocks, pr=False):
+               blocks, pr=False, unnumbered=frozenset()):
     def place(par):
         # anchor None (режим --pr): абзац уже добавлен в конец тела, не двигаем
         return move_after(par._p, anchor) if anchor is not None else par._p
@@ -581,15 +645,21 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                  else 'Heading 2' if kind == 'h2' else 'Heading 3')
         text = fix_dash(block[1], 'заголовок')
         p = doc.add_paragraph(style=style)
+        if pr and kind != 'h1x':
+            # ЛБ/ПР: прямой абзацный отступ 1,25 см всем заголовкам (ADR 0003):
+            # нумерация заголовков (left=432, hanging=432) перекрывает отступ
+            # стиля, и заголовки липнут к левому полю
+            set_indents(p)
         if kind == 'h1x':
             set_num_pr(p, 0)
             set_indents(p, 0, 0)
             p.alignment = CENTER
             run = p.add_run(text)
             run.font.all_caps = True
-        elif pr and text.strip() == 'Вывод':
-            # ЛБ/ПР: финальный раздел без номера, вид нумерованного
-            # заголовка (по ширине, с абзацного отступа) сохраняется
+        elif pr and idx in unnumbered:
+            # ЛБ/ПР: H1 без номера - всё до «Ход работы» включительно и
+            # «Вывод»; вид нумерованного заголовка (по ширине, с абзацного
+            # отступа) сохраняется
             set_num_pr(p, 0)
             p.add_run(text)
         else:
@@ -600,12 +670,24 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         return place(p)
 
     if kind == 'p':
-        text = block[1]
+        text = fix_dash(block[1], 'абзац')
         if CAPTION_RE.match(text) and not text.startswith('Таблица'):
             # подпись рисунка должна идти сразу за картинкой
             warn(f'подпись {text[:30]!r} оторвана от объекта (рисунок - '
                  f'подпись сразу за ![](…); таблица/листинг - перед объектом)')
-        p = doc.add_paragraph(text, style='Normal')
+        p = doc.add_paragraph(style='Normal')
+        # инлайн-разметка диалекта: **полужирный**, *курсив*
+        pos = 0
+        for m in re.finditer(r'\*\*([^*]+)\*\*|\*([^*]+)\*', text):
+            if m.start() > pos:
+                p.add_run(text[pos:m.start()])
+            if m.group(1) is not None:
+                p.add_run(m.group(1)).font.bold = True
+            else:
+                p.add_run(m.group(2)).font.italic = True
+            pos = m.end()
+        if pos < len(text):
+            p.add_run(text[pos:])
         return place(p)
 
     if kind == 'bullets':
@@ -737,7 +819,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         tail.add_tab()
         tail.add_text(f'({tag})' if tag else '')
         if not tag:
-            warn('формула без номера \\tag{N.M}')
+            warn('формула без номера \\tag{...}')
         return place(p)
 
     err(f'неизвестный блок: {kind}')
