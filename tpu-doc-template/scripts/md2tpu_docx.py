@@ -336,7 +336,7 @@ class LatexParser:
             c = self.peek()
             if c in '^_':
                 tok = self.take()
-                base = out.pop() if out else '<m:r><m:t></m:t></m:r>'
+                base = self.base_token(out)
                 arg = self.parse_group(self.group())
                 if tok == '^':
                     # ECMA-376: sSup = (sSupPr?, e, sup)
@@ -360,6 +360,23 @@ class LatexParser:
                 # интервалы, пробелы из md дают двойной зазор (ADR 0003)
                 out.append(self.run(''.join(self.s[j:self.i].split())))
         return ''.join(out)
+
+    def base_token(self, out):
+        """База ^/_ как в LaTeX - один предыдущий токен: у последнего run в
+        base уходит только последний символ, остальной текст остаётся строкой
+        («2 + 18^2» - это 2+18², «мм^2» - мм с надстрочной 2 у последней м).
+        Структура (sSub, frac…) целиком становится базой, как один токен."""
+        if not out:
+            return '<m:r><m:t></m:t></m:r>'
+        m = re.match(r'<m:r>(<m:rPr>.*?</m:rPr>)?(<w:rPr>.*?</w:rPr>)?'
+                     r'<m:t xml:space="preserve">(.*)</m:t></m:r>',
+                     out[-1], re.S)
+        if not m or len(m.group(3)) <= 1:
+            return out.pop()
+        head, tail = m.group(3)[:-1], m.group(3)[-1]
+        prs = (m.group(1) or '') + (m.group(2) or '')
+        out[-1] = (f'<m:r>{prs}<m:t xml:space="preserve">{head}</m:t></m:r>')
+        return f'<m:r>{prs}<m:t xml:space="preserve">{tail}</m:t></m:r>'
 
     @staticmethod
     def run(text, upright=''):
