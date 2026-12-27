@@ -10,7 +10,8 @@
                     а styles.manage его не показывал). Без флага проверка
                     пропускается (ВКР: разрывы у H1 нужны).
 
-Гейт: exit 0 - ноль нарушений, exit 1 - есть нарушения, 2 - ошибка запуска.
+Гейт: exit 0 - ноль нарушений, exit 1 - есть нарушения, 2 - ошибка запуска
+(в т.ч. не найден tpu_rules - единственный дом правил, копий не держим).
 
 Проверки:
 - остатки плейсхолдеров формул EQ<цифры>/SUB<цифры> в тексте;
@@ -23,20 +24,28 @@
 - граница нумерации «Ход работы»: до него все H1 без номера и без H2/H3,
   после - нумерованные H1 (кроме «Вывод» - он без номера).
 """
+import os
 import re
 import sys
 import zipfile
 from xml.etree import ElementTree as ET
 
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-M_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
-TEXT_PARTS = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml")
-# Без хвостовой границы: в джойне текстов EQ99 склеивается с кириллицей следующего
-# абзаца (EQ99Цель), а \b её не пропускает. Начальный guard отсекает PREQ31 и т.п.
-PLACEHOLDER = re.compile(r"(?<![A-Za-z])(?:EQ|SUB)\d+")
-ALLOW_MARKER = re.compile(r"<!--\s*allow|allow:\d")
-CAPTION = re.compile(r"^\s*(Таблица|Рисунок|Листинг)\s+(\d+(?:\.\d+)?)")
-CAPTION_MAX_LEN = 140  # подпись коротка; защита от ссылок «Таблица 5.1 показывает…»
+# Правила - один дом tpu_rules.py в соседнем скилле tpu-doc-template:
+# копий не держим (правило «копий нет, только import»). Скиллы стоят
+# symlink'ами рядом и в репо, и в ~/.agents/skills - шаг «../..» стабилен.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                '..', '..', 'tpu-doc-template', 'scripts'))
+try:
+    from tpu_rules import (ALLOW_MARKER_RE, CAPTION_MAX_LEN,
+                           CAPTION_PREFIX_RE, M_NS, PLACEHOLDER_RE,
+                           TEXT_PARTS_RE, W_NS)
+except ImportError as e:
+    print(f'docx_check: не найти tpu_rules (ожидался соседний скилл '
+          f'tpu-doc-template/scripts/tpu_rules.py): {e}', file=sys.stderr)
+    sys.exit(2)
+
+W = "{" + W_NS + "}"
+M = "{" + M_NS + "}"
 
 
 def onoff(el):
@@ -118,13 +127,13 @@ def main(argv):
 
     # Текст всех частей: плейсхолдеры и allow-маркеры
     for name in sorted(zf.namelist()):
-        if not TEXT_PARTS.fullmatch(name):
+        if not TEXT_PARTS_RE.fullmatch(name):
             continue
         root = ET.fromstring(zf.read(name))
         full = "".join(t.text or "" for t in root.iter(W + "t"))
-        for m in PLACEHOLDER.finditer(full):
+        for m in PLACEHOLDER_RE.finditer(full):
             violations.append(f"[плейсхолдеры] {name}: остался {m.group(0)}")
-        for m in ALLOW_MARKER.finditer(full):
+        for m in ALLOW_MARKER_RE.finditer(full):
             violations.append(f"[маркеры] {name}: allow-маркер из .md: {m.group(0)!r}")
 
     # Подписи, pageBreakBefore, граница нумерации: по абзацам document.xml
@@ -132,7 +141,7 @@ def main(argv):
     paras = []
     for style, pbb, num, text in paragraphs(zf):
         paras.append((styles.get(style, {}).get("name") or "", num, text))
-        m = CAPTION.match(text)
+        m = CAPTION_PREFIX_RE.match(text)
         if m and len(text.strip()) <= CAPTION_MAX_LEN:
             rest = text[m.end():].lstrip()
             if not rest:
@@ -191,7 +200,7 @@ def main(argv):
     # Формулы: сквозные номера (N) у правого края, по порядку 1..K
     fnums = []
     for p in ET.fromstring(zf.read("word/document.xml")).iter(W + "p"):
-        if p.find(".//" + M_NS + "oMath") is None:
+        if p.find(".//" + M + "oMath") is None:
             continue
         text = "".join(t.text or "" for t in p.iter(W + "t"))
         mnum = re.search(r"\((\d+)\)\s*$", text)

@@ -28,20 +28,14 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from lxml import etree
 
-CENTER = WD_ALIGN_PARAGRAPH.CENTER
-M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-EN_DASH = '\u2013'
-EM_DASH = '\u2014'
-BOOKMARK = 'TPU_BODY_START'
-KNOWN_NUM_IDS = {'90', '93'}  # маркер «–» и источники (без перезапуска)
+# Правила оформления - один дом tpu_rules.py (копий не держать)
+from tpu_rules import (A4_TWIPS, BOOKMARK, CAPTION_RE_POS, CAPTION_RE_SEQ,
+                       EN_DASH, H1_IDS, HEADING_IDS, INDENT_TWIPS,
+                       KNOWN_NUM_IDS, M_NS, MARGINS_TWIPS, SOURCES_NUM_ID,
+                       STYLE_CAPTION_FIGURE, STYLE_CAPTION_TABLE, W_NS,
+                       EM_DASH)
 
-CAPTION_RE = re.compile(
-    r'^(Таблица|Рисунок|Листинг)\s+(\d+)\.(\d+)\s*[–-]\s*(\S.*)$')
-# Сквозная нумерация объектов без привязки к разделам («Рисунок 1 – …»):
-# норма ЛБ/ПР (--pr); в обычной сборке раздел-якорь обязателен.
-CAPTION_RE_SEQ = re.compile(
-    r'^(Таблица|Рисунок|Листинг)\s+(\d+)\s*[–-]\s*(\S.*)$')
+CENTER = WD_ALIGN_PARAGRAPH.CENTER
 
 errors = []
 warnings = []
@@ -108,9 +102,9 @@ def validate(path, pr=False):
     sec = doc.sections[0]
     margins = (sec.left_margin.twips, sec.right_margin.twips,
                sec.top_margin.twips, sec.bottom_margin.twips)
-    if margins != (1701, 850, 1134, 1134):
+    if margins != MARGINS_TWIPS:
         err(f'поля страницы {margins} - требуются 3/1,5/2/2 см')
-    if (sec.page_width.twips, sec.page_height.twips) != (11906, 16838):
+    if (sec.page_width.twips, sec.page_height.twips) != A4_TWIPS:
         err('страница не A4 книжная')
     if not pr and sec._sectPr.find(qn('w:titlePg')) is None:
         err('нет titlePg - номер страницы попал на титульник')
@@ -159,14 +153,13 @@ def validate(path, pr=False):
         style = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
         style_id = style.get(qn('w:val')) if style is not None else ''
         text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
-        if style_id in ('1', 'Heading1') and text \
+        if style_id in H1_IDS and text \
                 and para_num_id_from_el(el) != '0':
             h1_count += 1
         # Ручной номер в заголовке запрещён только при живой автонумерации
         # (задвоение). При numId=0 (маркер {-}, «Вывод»; решение владельца
         # 2026-12-24) номер в тексте — и есть номер, ошибки нет.
-        if re.match(r'^\d+(\.\d+)*[.\s]', text) and style_id in (
-                '1', '20', '3', 'Heading1', 'Heading2', 'Heading3') \
+        if re.match(r'^\d+(\.\d+)*[.\s]', text) and style_id in HEADING_IDS \
                 and para_num_id_from_el(el) != '0':
             err(f'заголовок с номером, набранным текстом: {text[:40]!r}')
 
@@ -189,11 +182,11 @@ def validate(path, pr=False):
         ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
         left = ind.get(qn('w:left')) if ind is not None else None
         first = ind.get(qn('w:firstLine')) if ind is not None else None
-        if left != '0' or first != '709':
+        if left != '0' or first != str(INDENT_TWIPS):
             err(f'пункт перечисления с отступами left={left}, '
-                f'firstLine={first} - требуются 0 и 709 (1,25 см)')
+                f'firstLine={first} - требуются 0 и {INDENT_TWIPS} (1,25 см)')
         text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
-        if num_id in ('90', '93') and re.match(r'^[-–]\s|\d+[.)]\s', text):
+        if num_id in KNOWN_NUM_IDS and re.match(r'^[-–]\s|\d+[.)]\s', text):
             err(f'маркер набран текстом в пункте списка: {text[:30]!r}')
 
     # нумерованные/буквенные перечисления - каждый блок со своим numId
@@ -211,7 +204,7 @@ def validate(path, pr=False):
         if el.tag != qn('w:p'):
             continue
         text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
-        m = CAPTION_RE.match(text)
+        m = CAPTION_RE_POS.match(text)
         m_seq = CAPTION_RE_SEQ.match(text) if (m is None and pr) else None
         if m is None and m_seq is None:
             if re.match(r'^(Таблица|Рисунок|Листинг)\s', text):
@@ -234,8 +227,8 @@ def validate(path, pr=False):
         if n1 > h1_count and not (pr and m is None):
             err(f'{word} {full}: раздела {n1} нет (нумерованных H1 '
                 f'{h1_count})')
-        expected_style = 'Таблицы' if word in ('Таблица', 'Листинг') \
-            else 'Рисунок'
+        expected_style = STYLE_CAPTION_TABLE \
+            if word in ('Таблица', 'Листинг') else STYLE_CAPTION_FIGURE
         style = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
         style_id = style.get(qn('w:val')) if style is not None else ''
         style_name = style_name_by_id(doc, style_id)
@@ -356,7 +349,7 @@ def validate(path, pr=False):
 
     # --- 12. источники и ссылки [N] ---
     src_paras = [el for el in body_els if el.tag == qn('w:p')
-                 and para_num_id_from_el(el) == '93']
+                 and para_num_id_from_el(el) == str(SOURCES_NUM_ID)]
     if src_paras:
         for el in src_paras:
             text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()

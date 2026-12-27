@@ -45,16 +45,10 @@ TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 CENTER = WD_ALIGN_PARAGRAPH.CENTER
 LEFT = WD_ALIGN_PARAGRAPH.LEFT
 
-BULLET_NUM_ID = 90      # «–» (маркер, без счётчика - общий на документ)
-NUM_ABSTRACT = 91       # «1)»
-LETTER_ABSTRACT = 92    # «а)»
-SOURCES_NUM_ID = 93     # «1.» списка использованных источников
-
-M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-
-EN_DASH = '\u2013'
-EM_DASH = '\u2014'
+# Правила оформления - один дом tpu_rules.py (копий не держать)
+from tpu_rules import (BULLET_NUM_ID, BODY_WIDTH_CM, CAPTION_RE,
+                       LETTER_ABSTRACT, M_NS, NUM_ABSTRACT, SOURCES_NUM_ID,
+                       W_NS, normalize_dashes, pr_numbering_plan)
 
 errors = []
 warnings = []
@@ -534,50 +528,23 @@ def fresh_num_id(doc, abstract_id):
 
 
 def fix_dash(text, ctx):
-    if EM_DASH in text:
+    text, has_em = normalize_dashes(text)
+    if has_em:
         err(f'{ctx}: длинное тире U+2014 запрещено: {text[:50]!r}')
-    return text.replace(' - ', f' {EN_DASH} ')
-
-
-# N.M - обычные работы (номер по разделу); N - ЛБ/ПР (--pr): сквозной
-CAPTION_RE = re.compile(
-    r'^(Таблица|Рисунок|Листинг)\s+(\d+)(?:\.(\d+))?\s*[–-]\s*(.+)$')
+    return text
 
 
 def image_width(path):
     from docx.image.image import Image
     image = Image.from_file(path)
     width_in = image.px_width / float(image.horz_dpi)
-    max_in = 16.5 / 2.54
+    max_in = BODY_WIDTH_CM / 2.54
     if width_in > max_in:
-        return Cm(16.5)
+        return Cm(BODY_WIDTH_CM)
     return Emu(int(width_in * 914400))
 
 
 # ------------------------------------------------------------------ сборка
-def pr_numbering_plan(blocks):
-    """ЛБ/ПР: план гашения нумерации H1. Без номера - все H1 до «Ход
-    работы» включительно (позиция, не имя: он - граница, обязателен) плюс
-    «Вывод». H2/H3 в ненумерованной части запрещены: автономер «N.M» там
-    повисает без номера родителя."""
-    khod_idx = None
-    for j, b in enumerate(blocks):
-        if b[0] == 'h1' and b[1].strip() == 'Ход работы':
-            khod_idx = j
-            break
-    if khod_idx is None:
-        err('ЛБ/ПР: нет раздела «# Ход работы» - граница нумерации '
-            'не найдена')
-        khod_idx = -1
-    unnumbered = set()
-    for j, b in enumerate(blocks):
-        if b[0] == 'h1':
-            if j <= khod_idx or b[1].strip() == 'Вывод':
-                unnumbered.add(j)
-        elif b[0] in ('h2', 'h3') and j < khod_idx:
-            err('ЛБ/ПР: H2/H3 внутри ненумерованного раздела '
-                f'(до «Ход работы»): {b[1][:40]!r}')
-    return unnumbered
 
 
 def build(md_path, out_path, fields, pr=False, first_page_number=1):
@@ -605,7 +572,9 @@ def build(md_path, out_path, fields, pr=False, first_page_number=1):
         doc.styles['Heading 1'].paragraph_format.page_break_before = False
         text, _ = read_md(md_path)
         blocks = parse_md(text)
-        unnumbered = pr_numbering_plan(blocks)
+        unnumbered, plan_errors = pr_numbering_plan(blocks)
+        for problem in plan_errors:
+            err(problem)
         md_dir = os.path.dirname(os.path.abspath(md_path))
         sec = doc.sections[0]
         text_width = (sec.page_width.twips - sec.left_margin.twips
