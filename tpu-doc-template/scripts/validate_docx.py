@@ -7,32 +7,44 @@
 (numId 93) и ссылки [N]. Не смотрит содержание - только оформление.
 
 Использование:
-    validate_docx.py <document.docx> [--template-meta] [--pr]
+    validate_docx.py <document.docx> [--pr] [--no-page-breaks]
 
     --pr  сборка практической/лабораторной (md2tpu_docx.py --pr): тела без
           титульника. Не требуются закладка TPU_BODY_START и titlePg,
-          проверки титульных полей пропускаются; все проверки тела
-          (поля/A4, стили, перечисления, подписи, формулы, картинки,
-          источники, PAGE в колонтитуле) действуют без изменений.
+          проверки титульных полей пропускаются; проверки тела действуют
+          без изменений; плюс жанровые правила (ADR 0002): сквозные
+          номера подписей/формул, граница нумерации «Ход работы».
           Без флага - прежнее строгое поведение целиком.
+
+    --no-page-breaks  жанр ЛБ/ПР: включённый pageBreakBefore - нарушение
+          (прямой prop абзаца перебивает стиль; у стиля - цепочка basedOn).
+          Без флага проверка пропускается (ВКР: разрывы у H1 нужны).
+
+Жанровые проверки (плейсхолдеры EQ/SUB, allow-маркеры, подписи, формулы,
+граница нумерации, разрывы) - общие с гейтом практикума docx_check.py:
+правила живут в tpu_rules.py, скрипты - два adapter'а факт-экстракции
+(python-docx здесь, stdlib zipfile+ET там).
 
 Возвращает 0, если чек-лист пройден; иначе печатает нарушения и
 возвращает 1. ПРЕДУПРЕЖДЕНИЕ не ломает сборку, ОШИБКА - ломает.
 """
-import os
 import re
 import sys
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from lxml import etree
 
 # Правила оформления - один дом tpu_rules.py (копий не держать)
-from tpu_rules import (A4_TWIPS, BOOKMARK, CAPTION_RE_POS, CAPTION_RE_SEQ,
-                       EN_DASH, H1_IDS, HEADING_IDS, INDENT_TWIPS,
+from tpu_rules import (A4_TWIPS, BOOKMARK, CAPTION_MAX_LEN,
+                       CAPTION_PREFIX_RE, CAPTION_RE_POS, CAPTION_RE_SEQ,
+                       H1_IDS, H2_IDS, H3_IDS, HEADING_IDS, INDENT_TWIPS,
                        KNOWN_NUM_IDS, M_NS, MARGINS_TWIPS, SOURCES_NUM_ID,
-                       STYLE_CAPTION_FIGURE, STYLE_CAPTION_TABLE, W_NS,
+                       STYLE_CAPTION_FIGURE, STYLE_CAPTION_TABLE,
+                       caption_order_findings, caption_text_findings,
+                       formula_number_findings, khod_boundary_findings,
+                       onoff, page_break_findings, text_findings,
                        EM_DASH)
 
 CENTER = WD_ALIGN_PARAGRAPH.CENTER
@@ -67,12 +79,7 @@ def iter_body_between(body, start_el):
         node = node.getnext()
 
 
-def para_num_id(p):
-    num_id = p._p.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId'))
-    return num_id.get(qn('w:val')) if num_id is not None else None
-
-
-def validate(path, pr=False):
+def validate(path, pr=False, no_pb=False):
     doc = Document(path)
     body = doc.element.body
 
@@ -117,6 +124,57 @@ def validate(path, pr=False):
                                                   for k in leftovers))
     if 'Демо-' in all_text:
         err('в документе осталась демо-галерея шаблона')
+
+    # --- жанровые проверки: общие с docx_check правила (tpu_rules) ---
+    # Плейсхолдеры формул EQ/SUB и allow-маркеры: остатки ручной сборки,
+    # нарушение в любом жанре
+    body_full = '\n'.join(
+        ''.join(t.text or '' for t in el.iter(qn('w:t')))
+        for el in body_els)
+    for kind, _part, frag in text_findings([('document.xml', body_full)]):
+        err(f'{kind}: остаток ручной сборки в тексте: {frag!r}')
+    # Граница нумерации «Ход работы» (позиционная нумерация, ADR 0002) -
+    # только в pr-жанре: в обычной сборке «Ход работы» не обязателен
+    if pr:
+        headings = []
+        for el in body_els:
+            if el.tag != qn('w:p'):
+                continue
+            pstyle = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+            sid = pstyle.get(qn('w:val')) if pstyle is not None else ''
+            lvl = (1 if sid in H1_IDS else 2 if sid in H2_IDS
+                   else 3 if sid in H3_IDS else None)
+            if lvl:
+                headings.append(
+                    (lvl, para_num_id_from_el(el),
+                     ''.join(t.text or '' for t in el.iter(qn('w:t')))))
+        for finding in khod_boundary_findings(headings):
+            err(f'заголовки: {finding}')
+    # Эффективный pageBreakBefore: жанр ЛБ/ПР, только с --no-page-breaks
+    if no_pb:
+        styles_facts = {}
+        for s in doc.styles:
+            if s.type != WD_STYLE_TYPE.PARAGRAPH:
+                continue
+            styles_facts[s.style_id] = {
+                'name': s.name,
+                'pbb': s.paragraph_format.page_break_before,
+                'basedOn': s.base_style.style_id
+                if s.base_style is not None else None,
+            }
+        para_records = []
+        for el in body_els:
+            if el.tag != qn('w:p'):
+                continue
+            pstyle = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+            sid = pstyle.get(qn('w:val')) if pstyle is not None else ''
+            pb = el.find(qn('w:pPr') + '/' + qn('w:pageBreakBefore'))
+            direct = onoff(pb.get(qn('w:val'))) if pb is not None else None
+            para_records.append(
+                (sid, direct,
+                 ''.join(t.text or '' for t in el.iter(qn('w:t')))))
+        for finding in page_break_findings(styles_facts, para_records):
+            err(f'page-breaks: {finding}')
 
     # --- 3. титульник: ключевые строки заполнены (в pr-сборке его нет) ---
     if not pr:
@@ -199,6 +257,7 @@ def validate(path, pr=False):
 
     # --- 7. подписи и нумерация объектов ---
     seen_numbers = {'Таблица': [], 'Рисунок': [], 'Листинг': []}
+    caption_records = []  # (word, n1, n2) - для общей проверки порядка
     els_p = [e for e in body_els]
     for pos, el in enumerate(els_p):
         if el.tag != qn('w:p'):
@@ -207,7 +266,13 @@ def validate(path, pr=False):
         m = CAPTION_RE_POS.match(text)
         m_seq = CAPTION_RE_SEQ.match(text) if (m is None and pr) else None
         if m is None and m_seq is None:
-            if re.match(r'^(Таблица|Рисунок|Листинг)\s', text):
+            if CAPTION_PREFIX_RE.match(text) and pr \
+                    and len(text) <= CAPTION_MAX_LEN:
+                # pr: кандидат-«подпись» без формата - разделитель/полярность
+                # разбирает общее правило (строго en dash, сквозной N)
+                for finding in caption_text_findings(text, pr=True):
+                    err(f'подписи: {finding}')
+            elif re.match(r'^(Таблица|Рисунок|Листинг)\s', text):
                 err(f'подпись не в формате «{text.split()[0]} N.M – Название»'
                     f' (или сквозной «N – Название»): {text[:50]!r}')
             continue
@@ -215,12 +280,19 @@ def validate(path, pr=False):
             word, n1, n2, _ = (m.group(1), int(m.group(2)),
                                int(m.group(3)), m.group(4))
             full = f'{n1}.{n2}'
+            if pr:
+                # в ПР/ЛБ полярность номера - сквозная; N.M-подпись -
+                # нарушение общего правила, в порядок номер не идёт
+                for finding in caption_text_findings(text, pr=True):
+                    err(f'подписи: {finding}')
+                continue
         else:
             # сквозная: храним как (1, N) — дубли и последовательность
             # проверяются теми же проверками ниже
             word, n1, n2 = m_seq.group(1), 1, int(m_seq.group(2))
             full = str(n2)
         seen_numbers[word].append((n1, n2))
+        caption_records.append((word, n1, n2))
         # Якорная проверка «N.M -> нумерованный раздел N»: в pr-сборке
         # нумерация позиционная (ADR 0002, проект tosp), у сквозных «N»
         # якоря нет - проверяются только дубли и последовательность.
@@ -244,19 +316,9 @@ def validate(path, pr=False):
             if prv is None or prv.tag != qn('w:p') or not has_drawing(prv) \
                     and not is_placeholder(prv):
                 err(f'подпись Рисунок {full} не под картинкой/плейсхолдером')
-    for word, nums in seen_numbers.items():
-        uniq = set(nums)
-        if len(uniq) != len(nums):
-            err(f'повторяющиеся номера {word}: '
-                + ', '.join(f'{a}.{b}' for a, b in
-                            sorted(n for n in nums if nums.count(n) > 1)))
-        by_section = {}
-        for a, b in nums:
-            by_section.setdefault(a, []).append(b)
-        for a, bs in by_section.items():
-            if bs != list(range(1, len(bs) + 1)):
-                err(f'{word}: нумерация в разделе {a} не последовательна: '
-                    f'{sorted(bs)}')
+    # Дубли и последовательность номеров - общее правило дома
+    for finding in caption_order_findings(caption_records, pr):
+        err(f'подписи: {finding}')
 
     # --- 8. ссылки на объекты в тексте ---
     body_text = ' '.join(
@@ -319,10 +381,9 @@ def validate(path, pr=False):
                                 and not is_listing:
                             err('в ячейке таблицы текст не 12 pt')
 
-    # --- 10. формулы: табуляции и номер ---
+    # --- 10. формулы: табуляции и номер (номер - общее правило дома) ---
     sec = doc.sections[0]
-    text_width = (sec.page_width.twips - sec.left_margin.twips
-                  - sec.right_margin.twips)
+    math_texts = []
     for el in body_els:
         if el.tag != qn('w:p') \
                 or el.find(f'{{{M_NS}}}oMath') is None:
@@ -331,9 +392,9 @@ def validate(path, pr=False):
         first = ind.get(qn('w:firstLine')) if ind is not None else '709'
         if first not in ('0', None):
             err('формула: не снят отступ первой строки')
-        text = ''.join(t.text or '' for t in el.iter(qn('w:t')))
-        if not re.search(r'\(\d+\.\d+\)\s*$', text):
-            warn('формула без номера (N.M) у правого края')
+        math_texts.append(''.join(t.text or '' for t in el.iter(qn('w:t'))))
+    for is_err, msg in formula_number_findings(math_texts, pr):
+        (err if is_err else warn)(msg)
 
     # --- 11. картинки: по центру, без отступа ---
     for el in body_els:
@@ -409,7 +470,8 @@ if __name__ == '__main__':
     if not sys.argv[1:]:
         print(__doc__)
         sys.exit(2)
-    result = validate(sys.argv[1], '--pr' in sys.argv)
+    result = validate(sys.argv[1], '--pr' in sys.argv,
+                      '--no-page-breaks' in sys.argv)
     for w in warnings:
         print(f'ПРЕДУПРЕЖДЕНИЕ: {w}', file=sys.stderr)
     for e in errors:

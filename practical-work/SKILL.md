@@ -95,7 +95,9 @@ pw-editor, режим «слепая проверка»; её находки —
 tpu-doc-template). Требование к .md: формулы в диалекте `$$ … \tag{N} $$
 ` (сквозные номера), метки — отдельными абзацами. Ошибки сборки — правки в .md и пересборка;
 docx не редактируется. Затем self-гейт: `docx_check.py <docx>
---no-page-breaks` до exit 0.
+--no-page-breaks` до exit 0 (docx_check — тонкий adapter общих правил
+`tpu-doc-template/scripts/tpu_rules.py`: тот же чек-лист, что
+validate_docx, но без python-docx — работает любым python3).
 
 Конвертер не осилил (нестандартный объект, ошибка не уходит правкой md) —
 диспатч pw-builder (WordCraft MCP, фоновый): task — путь одобренного .md,
