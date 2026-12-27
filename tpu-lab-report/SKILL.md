@@ -83,10 +83,12 @@ description: >
    `style_lint.py` (exit 0), `wc -w` (1000–1300), `section_share.py`
    (теория ≤ 1/3), `grep -n $'\u2014'` (пусто). Превышение теории -
    резать, не смягчать.
-6. **Собрать и проверить** (`tpu-doc-template/scripts`, venv по его
-   SKILL): `md2tpu_docx.py Отчет_ЛР<N>.md Отчет_ЛР<N>.docx --pdf` →
-   exit 0; `validate_docx.py Отчет_ЛР<N>.docx` → exit 0. Ошибки сборки -
-   правка md и пересборка; docx руками не правится.
+6. **Собрать и проверить** (`tpu-doc-template/.venv/bin/python
+   tpu-doc-template/scripts/tpu_build.py`, venv по SKILL tpu-doc-template):
+   `tpu_build.py Отчет_ЛР<N>.md Отчет_ЛР<N>.docx --pdf` → exit 0 (конвейер:
+   конвертер + валидатор одной командой; ошибки - в stages[].errors
+   JSON-отчёта). Ошибки сборки - правка md и пересборка; docx руками
+   не правится.
 7. **Выдать** `Отчет_ЛР<N>.md` + `.docx` + `.pdf` абсолютными путями,
    глянуть первую страницу PDF (титульник), перечислить оставшиеся `◻`
    и фото для подстановки. Готово когда: валидатор зелёный, файлы

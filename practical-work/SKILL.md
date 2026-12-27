@@ -84,18 +84,21 @@ pw-editor, режим «слепая проверка»; её находки —
 
 ### 6. Сборка docx — конвертер (быстрый путь), pw-builder (резерв)
 
-Сначала конвертер, он детерминирован и занимает секунды:
+Сначала конвейер одной командой, он детерминирован и занимает секунды:
 
 ```
-~/.venvs/docx/bin/python ~/.agents/skills/tpu-doc-template/scripts/md2tpu_docx.py \
-  <файл.md> <файл.docx> --pr
+~/.agents/skills/tpu-doc-template/.venv/bin/python \
+  ~/.agents/skills/tpu-doc-template/scripts/tpu_build.py <файл.md> <файл.docx> --pr
 ```
 
-(нет `~/.venvs/docx` — создать окружение по разделу «Окружение» скилла
+(нет `.venv` — создать окружение по разделу «Окружение» скилла
 tpu-doc-template). Требование к .md: формулы в диалекте `$$ … \tag{N} $$
-` (сквозные номера), метки — отдельными абзацами. Ошибки сборки — правки в .md и пересборка;
-docx не редактируется. Затем self-гейт: `docx_check.py <docx>
---no-page-breaks` до exit 0 (docx_check — тонкий adapter общих правил
+` (сквозные номера), метки — отдельными абзацами. Конвейер сам ставит
+жанровые флаги стадиям и включает self-гейт docx_check; критерий — exit 0
+(ошибки — в stages[].errors JSON-отчёта в stdout). Ошибки сборки — правки
+в .md и пересборка; docx не редактируется. Независимая перепроверка в
+фазе 7 — тем же гейтом: `practical-work/scripts/docx_check.py <docx>
+--no-page-breaks` (тонкий adapter общих правил
 `tpu-doc-template/scripts/tpu_rules.py`: тот же чек-лист, что
 validate_docx, но без python-docx — работает любым python3).
 
