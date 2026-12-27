@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""test_omml.py - characterization-тесты OMML-слоя (кандидат №5).
+"""test_omml.py - characterization-тесты OMML-слоя.
 
-Поверхность - interface latex_to_omml: вход строка LaTeX, выход XML
-(m:oMath) + находки-предупреждения. Тесты фиксируют ТЕКУЩЕЕ поведение
-до переноса секции в omml.py; после переноса меняется только тело
-адаптера to_omml, все утверждения остаются как есть. XML разбирается
-lxml: структурная проекция shape() (элементы и тексты, без rPr) -
-не string-match по serialization. Точечные проверки формы рун
-(m:nor кириллицы, m:sty функций, m:degHide корня) - отдельными
-утверждениями на разобранном дереве.
+Поверхность - interface latex_to_omml (omml.py): вход строка LaTeX,
+выход (xml, warnings); обрыв синтаксиса - LatexSyntaxError с накопленными
+предупреждениями. XML разбирается lxml: структурная проекция shape()
+(элементы и тексты, без rPr) - не string-match по serialization.
+Точечные проверки формы рун (m:nor кириллицы, m:sty функций, m:degHide
+корня) - отдельными утверждениями на разобранном дереве. Формулы fixture
+regression_pr2.md - живой characterization-набор: каждая разбирается
+lxml (well-formedness serialization).
 
 Использование (из tpu-doc-template):
     .venv/bin/python tests/test_omml.py
 
 Exit: 0 - все случаи зелёные; 1 - есть расхождения (печатается diff);
-2 - ошибка запуска (нет venv/скрипта/fixture).
+2 - запуск сломан (нет omml.py/fixture).
 """
 import os
 import re
@@ -29,10 +29,14 @@ FIXTURE = os.path.join(HERE, 'regression_pr2.md')
 sys.path.insert(0, SCRIPTS)
 
 # ------------------------------------------------------------------ seam
-# SEAM: перенесён. latex_to_omml - чистая функция omml.py, находки-
-# предупреждения в кортеже. Утверждения тестов не менялись -
-# characterization гарантирует байт-в-байт поведение.
-import omml
+# SEAM: единственная тестируемая точка OMML-слоя - интерфейс
+# latex_to_omml; internals LatexParser не трогаем.
+try:
+    import omml
+except ImportError as e:
+    print('omml.py недоступен (запуск из tpu-doc-template?): %s' % e,
+          file=sys.stderr)
+    sys.exit(2)
 
 
 def to_omml(latex):
@@ -216,6 +220,38 @@ CASES = [
 ]
 
 
+# Случаи обрыва синтаксиса: парсер поднимает LatexSyntaxError, несущую
+# накопленные предупреждения (ветка err в emit_block раздаёт их - так же
+# вёл себя глобальный warn до переноса).
+FAIL_CASES = [
+    ('обрыв: \\frac без второго аргумента - без предупреждений',
+     r'\frac{a}',
+     'string index out of range',
+     []),
+
+    ('обрыв: предупреждение до падения не теряется',
+     r'\nabla x^',
+     'string index out of range',
+     ['LaTeX: \\nabla не поддержана, вставлена как текст']),
+]
+
+
+def fail_sweep(fails):
+    for name, latex, msg, warns in FAIL_CASES:
+        try:
+            to_omml(latex)
+        except omml.LatexSyntaxError as e:
+            if str(e) != msg or list(e.warns) != warns:
+                fails.append('%s:\n  ожидалось: str=%r warns=%r\n'
+                             '  факт:      str=%r warns=%r'
+                             % (name, msg, warns, str(e), list(e.warns)))
+        except Exception as e:  # noqa: BLE001
+            fails.append('%s: поднял %s вместо LatexSyntaxError'
+                         % (name, e))
+        else:
+            fails.append('%s: не поднял LatexSyntaxError' % name)
+
+
 def fixture_sweep(fails):
     """Живой characterization-набор: каждая формула fixture конвертируется
     и разбирается lxml (well-formedness serialization). Вырезание \\tag
@@ -266,14 +302,21 @@ def main():
                 extra(etree.fromstring(xml), warns)
             except AssertionError as e:
                 fails.append('%s: %s' % (name, e))
-    fixture_sweep(fails)
+    fail_sweep(fails)
+
+    try:
+        fixture_sweep(fails)
+    except OSError as e:
+        print('fixture недоступна: %s' % e, file=sys.stderr)
+        return 2
 
     if fails:
         print('РАСХОЖДЕНИЯ (%d):' % len(fails), file=sys.stderr)
         for f in fails:
             print('- ' + f, file=sys.stderr)
         return 1
-    print('OK: %d случаев + fixture' % len(CASES))
+    print('OK: %d случаев + %d обрывов + fixture'
+          % (len(CASES), len(FAIL_CASES)))
     return 0
 
 

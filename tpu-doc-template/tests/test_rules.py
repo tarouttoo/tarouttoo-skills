@@ -9,7 +9,8 @@
 Использование (из tpu-doc-template):
     .venv/bin/python tests/test_rules.py
 
-Exit: 0 - все случаи зелёные; 1 - есть расхождения; 2 - ошибка запуска.
+Exit: 0 - все случаи зелёные; 1 - есть расхождения; 2 - запуск сломан
+(нет tpu_rules.py).
 """
 import os
 import sys
@@ -17,9 +18,14 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
 
-from tpu_rules import (caption_order_findings, caption_text_findings,
-                       formula_number_findings, normalize_dashes, onoff,
-                       page_break_findings, text_findings)
+try:
+    from tpu_rules import (caption_order_findings, caption_text_findings,
+                           formula_number_findings, normalize_dashes, onoff,
+                           page_break_findings, text_findings)
+except ImportError as e:
+    print('tpu_rules недоступен (запуск из tpu-doc-template?): %s' % e,
+          file=sys.stderr)
+    sys.exit(2)
 
 fails = []
 

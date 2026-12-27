@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""omml.py - LaTeX -> OMML: внутренний seam конвертера (кандидат №5).
+"""omml.py - LaTeX -> OMML: внутренний seam конвертера.
 
 Подмножество LaTeX, нужное учебным отчётам: \\frac \\sqrt ^ _ acc,
 греческие, операторы, функции, \\text. Вывод - XML m:oMath как у Word:
@@ -8,15 +8,17 @@ Cambria Math на каждом run, ctrlPr со шрифтом и курсиво
 
 Контракт чистоты: вход - строка LaTeX, выход - (xml, warnings) -
 находки раздаёт вызывающий (паттерн tpu_rules: чистые функции,
-предупреждения не оседают в глобальных списках). Namespace'ы - из
-tpu_rules, копий не держать. Единственный потребитель - md2tpu_docx.py
-(ветка formula в emit_block).
+предупреждения не оседают в глобальных списках). Обрыв синтаксиса
+(аргумент ^ _ \\frac оборван концом строки) - LatexSyntaxError, несущая
+накопленные предупреждения: вызывающий раздаёт и их, и ошибку.
+Namespace'ы - из tpu_rules, копий не держать. Единственный потребитель -
+md2tpu_docx.py (ветка formula в emit_block).
 
 Хрупкое место (не менять без регрессии): base_token и upright_cyrillic -
 string-munging по serialization-формату, который этот module сам только
 что произвёл; смена MATH_RPR/формы руна ломает их молча. Тесты -
-tests/test_omml.py (characterization: 20 случаев + формулы fixture);
-регрессия - tests/regression_check.py.
+tests/test_omml.py (characterization), регрессия -
+tests/regression_check.py.
 """
 import re
 
@@ -66,6 +68,18 @@ MATH_CTRLPR = ('<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" '
 UPRIGHT = '<m:rPr><m:nor/><m:sty m:val="p"/></m:rPr>'
 FUNC_UPRIGHT = '<m:rPr><m:sty m:val="p"/></m:rPr>'
 CYR = re.compile(r'[а-яА-ЯёЁ]')
+
+
+class LatexSyntaxError(Exception):
+    """Обрыв синтаксиса LaTeX: аргумент ^ _ \\frac не дочитан (взятие
+    символа за концом строки). Несёт предупреждения, накопленные до
+    падения, - вызывающий раздаёт их вместе с ошибкой, диагностика не
+    теряется (так вёл себя глобальный warn конвертера до переноса).
+    str(e) - текст исходной ошибки: текст err в emit_block не меняется."""
+
+    def __init__(self, msg, warns):
+        super().__init__(msg)
+        self.warns = warns
 
 
 class LatexParser:
@@ -237,9 +251,15 @@ def upright_cyrillic(omml):
 def latex_to_omml(latex):
     """Строка LaTeX -> (xml m:oMath, [предупреждения]). Предупреждения -
     неподдержанные команды, вставленные как текст; вызывающий раздаёт их
-    своему каналу сообщений."""
+    своему каналу сообщений. Обрыв синтаксиса - LatexSyntaxError с
+    накопленными предупреждениями."""
     warns = []
-    inner = LatexParser(latex, warns).parse()
+    try:
+        inner = LatexParser(latex, warns).parse()
+    except LatexSyntaxError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise LatexSyntaxError(str(e), warns) from e
     xml = (f'<m:oMath xmlns:m="{M_NS}" xmlns:w="{W_NS}">'
            f'{upright_cyrillic(inner)}</m:oMath>')
     return xml, warns

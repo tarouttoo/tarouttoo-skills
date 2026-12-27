@@ -632,6 +632,10 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                 warn(w)
             p._p.append(etree.fromstring(xml))
         except Exception as e:  # noqa: BLE001
+            # обрыв синтаксиса: LatexSyntaxError несёт накопленные
+            # предупреждения - раздаём, как вёл себя глобальный warn
+            for w in getattr(e, 'warns', ()):
+                warn(w)
             err(f'формула {latex[:30]!r} не собрана: {e}')
         tail = p.add_run()
         tail.add_tab()

@@ -31,9 +31,9 @@ description: >
   сплошным потоком).
 - `scripts/omml.py` - LaTeX -> OMML (внутренний seam конвертера): чистая
   `latex_to_omml(latex) -> (xml, warnings)`, находки раздаёт вызывающий.
-  base_token/upright_cyrillic - string-munging по собственной serialization;
-  смена формы рун - только вместе с тестами (см. ниже) и без изменения
-  вывода.
+  base_token/upright_cyrillic - string-munging по собственной serialization:
+  смена MATH_RPR/формы руна ломает их молча - менять только с зелёными
+  test_omml и regression_check.
 - `tests/regression_pr2.md` (+ `regression_pr2_expected.docx`) - регрессионный
   fixture: копия текущего `~/Projects/tosp/ПР 2/ПР2_режимы_мехсварки.docx`
   (диалект ADR 0002: «Ход работы», сквозные номера, «Вывод»).
