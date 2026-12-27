@@ -29,6 +29,11 @@ description: >
 - `scripts/md2tpu_docx.py` - конвертер `md -> docx` на копии шаблона; для
   практических/лабораторных - с флагом `--pr` (без титульника, разделы
   сплошным потоком).
+- `scripts/omml.py` - LaTeX -> OMML (внутренний seam конвертера): чистая
+  `latex_to_omml(latex) -> (xml, warnings)`, находки раздаёт вызывающий.
+  base_token/upright_cyrillic - string-munging по собственной serialization;
+  смена формы рун - только вместе с тестами (см. ниже) и без изменения
+  вывода.
 - `tests/regression_pr2.md` (+ `regression_pr2_expected.docx`) - регрессионный
   fixture: копия текущего `~/Projects/tosp/ПР 2/ПР2_режимы_мехсварки.docx`
   (диалект ADR 0002: «Ход работы», сквозные номера, «Вывод»).
@@ -38,6 +43,10 @@ description: >
   OMML-формул, ячейки таблиц; расхождение - номер блока и diff, exit 0/1.
   Expected пересобирается только явным `--rebuild-expected`: осознанное
   изменение конвертера - fixture и expected пересобираются вместе.
+- `tests/test_omml.py`, `tests/test_rules.py` - characterization-тесты
+  OMML-слоя и юнит-тесты правил tpu_rules (`.venv/bin/python
+  tests/test_omml.py`, `tests/test_rules.py`): зелёные - условие любой
+  правки omml.py/tpu_rules.
 - `scripts/validate_docx.py` - исполняемая версия чек-листа аудита.
 - `scripts/tpu_build.py` - один вход конвейера: конвертация + validate +
   docx_check (в --pr) + опциональный style_gate; единый exit 0/1/2,
