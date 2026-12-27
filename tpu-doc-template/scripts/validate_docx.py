@@ -7,7 +7,14 @@
 (numId 93) и ссылки [N]. Не смотрит содержание - только оформление.
 
 Использование:
-    validate_docx.py <document.docx> [--template-meta]
+    validate_docx.py <document.docx> [--template-meta] [--pr]
+
+    --pr  сборка практической/лабораторной (md2tpu_docx.py --pr): тела без
+          титульника. Не требуются закладка TPU_BODY_START и titlePg,
+          проверки титульных полей пропускаются; все проверки тела
+          (поля/A4, стили, перечисления, подписи, формулы, картинки,
+          источники, PAGE в колонтитуле) действуют без изменений.
+          Без флага - прежнее строгое поведение целиком.
 
 Возвращает 0, если чек-лист пройден; иначе печатает нарушения и
 возвращает 1. ПРЕДУПРЕЖДЕНИЕ не ломает сборку, ОШИБКА - ломает.
@@ -31,6 +38,10 @@ KNOWN_NUM_IDS = {'90', '93'}  # маркер «–» и источники (бе
 
 CAPTION_RE = re.compile(
     r'^(Таблица|Рисунок|Листинг)\s+(\d+)\.(\d+)\s*[–-]\s*(\S.*)$')
+# Сквозная нумерация объектов без привязки к разделам («Рисунок 1 – …»):
+# норма ЛБ/ПР (--pr); в обычной сборке раздел-якорь обязателен.
+CAPTION_RE_SEQ = re.compile(
+    r'^(Таблица|Рисунок|Листинг)\s+(\d+)\s*[–-]\s*(\S.*)$')
 
 errors = []
 warnings = []
@@ -67,7 +78,7 @@ def para_num_id(p):
     return num_id.get(qn('w:val')) if num_id is not None else None
 
 
-def validate(path):
+def validate(path, pr=False):
     doc = Document(path)
     body = doc.element.body
 
@@ -77,16 +88,21 @@ def validate(path):
             start_el = bs.getparent()
             break
     if start_el is None:
-        err(f'нет закладки {BOOKMARK} - это не сборка от template.docx ТПУ')
-        return
-
-    title_paras = []
-    node = body[0]
-    while node is not start_el:
-        if node.tag == qn('w:p'):
-            title_paras.append(node)
-        node = node.getnext()
-    body_els = list(iter_body_between(body, start_el))
+        if not pr:
+            err(f'нет закладки {BOOKMARK} - это не сборка от template.docx ТПУ')
+            return
+        # pr-сборка: тело собрано с нуля без титульника и закладки,
+        # тело - все элементы body до sectPr
+        body_els = [n for n in body if n.tag != qn('w:sectPr')]
+        title_paras = []
+    else:
+        title_paras = []
+        node = body[0]
+        while node is not start_el:
+            if node.tag == qn('w:p'):
+                title_paras.append(node)
+            node = node.getnext()
+        body_els = list(iter_body_between(body, start_el))
 
     # --- 1. страница ---
     sec = doc.sections[0]
@@ -96,7 +112,7 @@ def validate(path):
         err(f'поля страницы {margins} - требуются 3/1,5/2/2 см')
     if (sec.page_width.twips, sec.page_height.twips) != (11906, 16838):
         err('страница не A4 книжная')
-    if sec._sectPr.find(qn('w:titlePg')) is None:
+    if not pr and sec._sectPr.find(qn('w:titlePg')) is None:
         err('нет titlePg - номер страницы попал на титульник')
 
     # --- 2. плейсхолдеры и демо-галерея ---
@@ -108,18 +124,19 @@ def validate(path):
     if 'Демо-' in all_text:
         err('в документе осталась демо-галерея шаблона')
 
-    # --- 3. титульник: ключевые строки заполнены ---
-    title_text = '\n'.join(p.text for p in title_paras)
-    for pattern, what in (
-            (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\{\{', 'номер работы'),
-            (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\s*$', 'номер работы'),
-            (r'дисциплина "\s*"', 'дисциплина'),
-            (r'Студент группы\s*_+', 'группа/студент'),
-    ):
-        if re.search(pattern, title_text):
-            err(f'титульник: не заполнено {what}')
-    if 'ОТЧЕТ' not in title_text:
-        warn('титульник: нет слова ОТЧЕТ')
+    # --- 3. титульник: ключевые строки заполнены (в pr-сборке его нет) ---
+    if not pr:
+        title_text = '\n'.join(p.text for p in title_paras)
+        for pattern, what in (
+                (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\{\{', 'номер работы'),
+                (r'ПО ЛАБОРАТОРНОЙ РАБОТЕ №\s*$', 'номер работы'),
+                (r'дисциплина "\s*"', 'дисциплина'),
+                (r'Студент группы\s*_+', 'группа/студент'),
+        ):
+            if re.search(pattern, title_text):
+                err(f'титульник: не заполнено {what}')
+        if 'ОТЧЕТ' not in title_text:
+            warn('титульник: нет слова ОТЧЕТ')
 
     # --- 4. длинное тире и плейсхолдеры в теле ---
     for el in body_els:
@@ -145,8 +162,12 @@ def validate(path):
         if style_id in ('1', 'Heading1') and text \
                 and para_num_id_from_el(el) != '0':
             h1_count += 1
+        # Ручной номер в заголовке запрещён только при живой автонумерации
+        # (задвоение). При numId=0 (маркер {-}, «Вывод»; решение владельца
+        # 2026-12-24) номер в тексте — и есть номер, ошибки нет.
         if re.match(r'^\d+(\.\d+)*[.\s]', text) and style_id in (
-                '1', '20', '3', 'Heading1', 'Heading2', 'Heading3'):
+                '1', '20', '3', 'Heading1', 'Heading2', 'Heading3') \
+                and para_num_id_from_el(el) != '0':
             err(f'заголовок с номером, набранным текстом: {text[:40]!r}')
 
     # --- 6. перечисления: объекты списков с правильными отступами ---
@@ -191,17 +212,26 @@ def validate(path):
             continue
         text = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
         m = CAPTION_RE.match(text)
-        if not m:
-            if re.match(r'^(Таблица|Рисунок|Листинг)\s', text) \
-                    and not CAPTION_RE.match(text):
-                err(f'подпись не в формате «{text.split()[0]} N.M – Название»:'
-                    f' {text[:50]!r}')
+        m_seq = CAPTION_RE_SEQ.match(text) if (m is None and pr) else None
+        if m is None and m_seq is None:
+            if re.match(r'^(Таблица|Рисунок|Листинг)\s', text):
+                err(f'подпись не в формате «{text.split()[0]} N.M – Название»'
+                    f' (или сквозной «N – Название»): {text[:50]!r}')
             continue
-        word, n1, n2, _ = (m.group(1), int(m.group(2)),
-                           int(m.group(3)), m.group(4))
-        full = f'{n1}.{n2}'
+        if m is not None:
+            word, n1, n2, _ = (m.group(1), int(m.group(2)),
+                               int(m.group(3)), m.group(4))
+            full = f'{n1}.{n2}'
+        else:
+            # сквозная: храним как (1, N) — дубли и последовательность
+            # проверяются теми же проверками ниже
+            word, n1, n2 = m_seq.group(1), 1, int(m_seq.group(2))
+            full = str(n2)
         seen_numbers[word].append((n1, n2))
-        if n1 > h1_count:
+        # Якорная проверка «N.M -> нумерованный раздел N»: в pr-сборке
+        # нумерация позиционная (ADR 0002, проект tosp), у сквозных «N»
+        # якоря нет - проверяются только дубли и последовательность.
+        if n1 > h1_count and not (pr and m is None):
             err(f'{word} {full}: раздела {n1} нет (нумерованных H1 '
                 f'{h1_count})')
         expected_style = 'Таблицы' if word in ('Таблица', 'Листинг') \
@@ -239,14 +269,24 @@ def validate(path):
     body_text = ' '.join(
         ''.join(t.text or '' for t in el.iter(qn('w:t')))
         for el in body_els if el.tag == qn('w:p'))
-    for word, re_word in (('Таблица', r'таблиц[аеыу]\s+(\d+\.\d+)'),
-                          ('Рисунок', r'рисун\w*\s+(\d+\.\d+)'),
-                          ('Листинг', r'листинг\w*\s+(\d+\.\d+)')):
-        for ref in re.findall(re_word, body_text, re.I):
-            a, b = ref.split('.')
-            if (int(a), int(b)) not in seen_numbers.get(word, []) \
+    # при сквозной нумерации (ЛБ/ПР) ссылки бывают и просто «N», без раздела
+    ref_num = r'(\d+(?:\.\d+)?)' if pr else r'(\d+\.\d+)'
+    for word, stem in (('Таблица', r'таблиц[аеыу]'),
+                       ('Рисунок', r'рисун\w*'),
+                       ('Листинг', r'листинг\w*')):
+        for ref in re.findall(stem + r'\s+' + ref_num, body_text, re.I):
+            if '.' in ref:
+                a, b = ref.split('.')
+                key = (int(a), int(b))
+            else:
+                key = (1, int(ref))
+            if key not in seen_numbers.get(word, []) \
                     and word != 'Листинг':
-                err(f'ссылка «{ref}» на {word.lower()}, которого нет')
+                # pr: сквозную ссылку от ссылки на таблицу методички
+                # («таблица 3 методички») не отличить (dialect: «сверяйте
+                # глазами»), поэтому подозрение - предупреждение
+                msg = (f'ссылка «{ref}» на {word.lower()}, которого нет')
+                (warn if pr else err)(msg)
 
     # --- 9. таблицы: стиль, ширина, ячейки ---
     for pos, el in enumerate(els_p):
@@ -376,7 +416,7 @@ if __name__ == '__main__':
     if not sys.argv[1:]:
         print(__doc__)
         sys.exit(2)
-    result = validate(sys.argv[1])
+    result = validate(sys.argv[1], '--pr' in sys.argv)
     for w in warnings:
         print(f'ПРЕДУПРЕЖДЕНИЕ: {w}', file=sys.stderr)
     for e in errors:

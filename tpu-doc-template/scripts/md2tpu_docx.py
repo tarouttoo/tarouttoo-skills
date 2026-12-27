@@ -6,10 +6,16 @@
 
 Использование:
     md2tpu_docx.py <input.md> <output.docx> [--pdf] [--title-profile путь] [--pr]
+                   [--first-page-number N]
 
     --pr  режим практической/лабораторной работы: без титульного листа
           (титульник пользователь делает сам), разделы сплошным потоком
           (разрыв Heading 1 гасится в стиле), поля титульника не нужны.
+
+    --first-page-number N  стартовый номер страницы тела (только с --pr;
+          по умолчанию 1, поведение прежнее). При N>1 в sectPr добавляется
+          <w:pgNumType w:start="N"/> - тело начинается со страницы N
+          (приёмка спеки: тело нумеруется со стр. 2 после титульника).
 
 Зависимости: python-docx. Окружение:
     uv venv .venv && uv pip install --python .venv/bin/python python-docx
@@ -108,7 +114,7 @@ def load_title_profile(md_path, explicit):
 
 
 # ------------------------------------------------------------------ md-парсер
-# Блоки: ('h1'|'h1x'|'h2'|'h3', text) | ('p', text) |
+# Блоки: ('h1'|'h1x'|'h1n'|'h2'|'h2n'|'h3'|'h3n', text) | ('p', text) |
 #        ('bullets'|'num'|'let'|'sources', [items]) |
 #        ('table', caption|None, rows) | ('img', alt, path) |
 #        ('code', caption|None, [lines]) | ('formula', latex, tag|None)
@@ -137,8 +143,13 @@ def parse_md(text):
             flush(buf)
             buf = []
             level, title = len(m.group(1)), m.group(2).strip()
+            nonum = title.endswith('{-}')
+            if nonum:
+                title = title[:-3].strip()
             kind = {1: 'h1', 2: 'h2', 3: 'h3'}[level]
-            if kind == 'h1' and title == title.upper() \
+            if nonum and kind in ('h1', 'h2', 'h3'):
+                kind += 'n'  # маркер {-}: заголовок без автономера
+            elif kind == 'h1' and title == title.upper() \
                     and re.search(r'[А-ЯЁ]', title):
                 kind = 'h1x'
             if 'ИСТОЧНИК' in title:
@@ -262,6 +273,17 @@ FUNCS = {'sin': 'sin', 'cos': 'cos', 'tan': 'tg', 'tg': 'tg', 'ctg': 'ctg',
          'ln': 'ln', 'lg': 'lg', 'exp': 'exp', 'lim': 'lim', 'max': 'max',
          'min': 'min'}
 
+# Нормализация пробелов вокруг бинарных операторов: node() эмиссирует
+# голый символ, а единый одиночный пробел с каждой стороны обеспечивается
+# схлопыванием пробелов источника — иначе между элементами формулы
+# получается двойной отступ ('(D - S)  ⋅  S' вместо '(D - S) ⋅ S').
+# Имена отсортированы по длине (leq раньше le), (?![a-zA-Z]) не даёт
+# зацепить \left/\rightarrow; пробел после команды сохраняется — иначе
+# парсер склеит имя с следующим словом ('\cdot b' → 'cdotb').
+_OPS_NORM_RE = re.compile(
+    r'[ \t]*\\(' + '|'.join(sorted(OPS, key=len, reverse=True))
+    + r')(?![a-zA-Z])[ \t]*')
+
 
 def esc(t):
     return (t.replace('&', '&amp;').replace('<', '&lt;')
@@ -331,6 +353,7 @@ class LatexParser:
         return LatexParser(inner).parse()
 
     def parse(self):
+        self.s = _OPS_NORM_RE.sub(r' \\\1 ', self.s)
         out = []
         while not self.eof():
             c = self.peek()
@@ -557,7 +580,7 @@ def pr_numbering_plan(blocks):
     return unnumbered
 
 
-def build(md_path, out_path, fields, pr=False):
+def build(md_path, out_path, fields, pr=False, first_page_number=1):
     shutil.copy(TEMPLATE, out_path)
     doc = Document(out_path)
 
@@ -570,6 +593,14 @@ def build(md_path, out_path, fields, pr=False):
                 body.remove(node)
         # без титульной страницы номер нужен и на первой: titlePg долой
         doc.sections[0].different_first_page_header_footer = False
+        # тело начинается со страницы N: стартовый номер в sectPr; после
+        # снятия titlePg в sectPr остаются только footerReference/pgSz/pgMar,
+        # append сохраняет порядок схемы (pgNumType идёт после pgMar)
+        if first_page_number > 1:
+            sect_pr = doc.sections[0]._sectPr
+            pg_num_type = OxmlElement('w:pgNumType')
+            pg_num_type.set(qn('w:start'), str(first_page_number))
+            sect_pr.append(pg_num_type)
         # разделы сплошным потоком: разрыв гасится в стиле Heading 1
         doc.styles['Heading 1'].paragraph_format.page_break_before = False
         text, _ = read_md(md_path)
@@ -580,6 +611,8 @@ def build(md_path, out_path, fields, pr=False):
         text_width = (sec.page_width.twips - sec.left_margin.twips
                       - sec.right_margin.twips)
         for idx, block in enumerate(blocks):
+            if block[0] == 'consumed':
+                continue
             emit_block(doc, block, None, -(-text_width // 2), text_width,
                        md_dir, idx, blocks, pr=True, unnumbered=unnumbered)
         return doc
@@ -636,9 +669,9 @@ def move_after(element, anchor):
     return element
 
 
-def caption_paragraph(doc, text, style):
+def caption_paragraph(doc, text, style, first_line=709):
     p = doc.add_paragraph(text, style=style)
-    set_indents(p)
+    set_indents(p, 0, first_line)
     p.paragraph_format.keep_with_next = True
     return p
 
@@ -657,9 +690,10 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
 
     kind = block[0]
 
-    if kind in ('h1', 'h1x', 'h2', 'h3'):
-        style = ('Heading 1' if kind in ('h1', 'h1x')
-                 else 'Heading 2' if kind == 'h2' else 'Heading 3')
+    if kind in ('h1', 'h1x', 'h1n', 'h2', 'h2n', 'h3', 'h3n'):
+        style = ('Heading 1' if kind in ('h1', 'h1x', 'h1n')
+                 else 'Heading 2' if kind in ('h2', 'h2n')
+                 else 'Heading 3')
         text = fix_dash(block[1], 'заголовок')
         p = doc.add_paragraph(style=style)
         if pr and kind != 'h1x':
@@ -673,11 +707,16 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             p.alignment = CENTER
             run = p.add_run(text)
             run.font.all_caps = True
-        elif pr and idx in unnumbered:
-            # ЛБ/ПР: H1 без номера - всё до «Ход работы» включительно и
-            # «Вывод»; вид нумерованного заголовка (по ширине, с абзацного
-            # отступа) сохраняется
+        elif kind in ('h1n', 'h2n', 'h3n') \
+                or (pr and idx in unnumbered):
+            # Заголовок без автономера: маркер {-} (h1n/h2n/h3n) или, в
+            # ЛБ/ПР, позиционный план (все H1 до «Ход работы» включительно
+            # и «Вывод»); вид нумерованного заголовка (по ширине, с
+            # абзацного отступа) сохраняется. Отступ задаётся явно:
+            # LibreOffice при numId=0 сбрасывает ind стиля, заголовок
+            # прилипает к левому полю.
             set_num_pr(p, 0)
+            set_indents(p, 0, 709)
             p.add_run(text)
         else:
             if CAPTION_RE.match(text) or re.match(r'^\d', text):
@@ -747,8 +786,10 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         _, caption, rows = block
         prev = anchor
         if caption:
+            # подпись таблицы — вплотную к левому полю, без красной строки
+            # (решение владельца 2026-12-24)
             cp = caption_paragraph(doc, fix_dash(caption, 'подпись'),
-                                   'Таблицы')
+                                   'Таблицы', first_line=0)
             prev = mv(cp._p, prev)
         else:
             warn('таблица без подписи «Таблица N.M – Название» над ней')
@@ -804,7 +845,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
         prev = anchor
         if caption:
             cp = caption_paragraph(doc, fix_dash(caption, 'подпись'),
-                                   'Таблицы')
+                                   'Таблицы', first_line=0)
             prev = mv(cp._p, prev)
         else:
             warn('листинг без подписи «Листинг N.M – Название» над ним')
@@ -873,11 +914,15 @@ def main():
         profile = args[args.index('--title-profile') + 1]
 
     pr = '--pr' in args
+    first_page_number = 1
+    if '--first-page-number' in args:
+        first_page_number = int(args[args.index('--first-page-number') + 1])
     _, front = read_md(md_path)
     fields = {} if pr else dict(load_title_profile(md_path, profile))
     fields.update(front or {})
 
-    doc = build(md_path, out_path, fields, pr=pr)
+    doc = build(md_path, out_path, fields, pr=pr,
+                first_page_number=first_page_number)
     doc.save(out_path)
 
     if pdf:

@@ -7,7 +7,7 @@ Reference, read on demand: one rule per line, grouped by object. Every rule was 
 
 ## Файлы и write-root
 
-- Write-root MCP = `/home/tarouttoo` (весь дом). Правьте файл прямо там, где он лежит (в проекте). Прежняя конвенция «каноничная копия в `~/Documents` + `cp` в проект» устарела.
+- Песочница WordCraft НЕ видит `~/Projects` (и вообще мир вне своего enforced-корня) — править файл «прямо там, где лежит» нельзя. Мост — `~/Documents`, общий для обеих ФС: cp файла в `~/Documents/wc_<работа>/` → правка и save там → `cp` назад в проект → сверка md5 стейджа и финала. Стейджинг после возврата вычистить.
 - Документ живёт под doc-id, выданным при открытии. После падения сессии или в новом сеансе id умирает - переоткрыть `wordcraft_open_document` (id в старых вызовах не переиспользовать).
 - `wordcraft_key` / `wordcraft_click` / `wordcraft_screenshot` требуют desktop-режим (`wordcraft --control 7981`) - обычно недоступен, всё делать командами.
 
