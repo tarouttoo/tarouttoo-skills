@@ -4,7 +4,8 @@
 Константы и нормы шаблона в одном module: numId перечислений, styleId
 заголовков, закладка тела, страница (поля/A4/отступ), подписи объектов
 (regexes N.M и сквозной N), правило тире, план позиционной нумерации
-ЛБ/ПР (ADR 0002, проект tosp).
+ЛБ/ПР (ADR 0002, проект tosp), keepNext заголовков жанра (разрыв снят -
+заголовок липнет к тексту).
 
 Копий не держать: конвертер (md2tpu_docx.py), валидатор (validate_docx.py)
 и жанровые гейты (practical-work/scripts/docx_check.py - кросс-скилл import
@@ -241,32 +242,156 @@ def formula_number_findings(math_texts, pr):
 
 
 def page_break_findings(styles, para_records):
-    """Эффективный pageBreakBefore в документе, где разрывы запрещены
-    (ЛБ/ПР: разделы сплошным потоком). styles - {styleId: {'name', 'pbb',
-    'basedOn'}} (pbb - True/False/None); para_records - [(styleId,
-    прямой_pbb, текст)]. Прямой prop перебивает стиль, у стиля цепочка
-    basedOn."""
+    """Жанр ЛБ/ПР: разрывы запрещены (разделы сплошным потоком), а раз
+    разрыв у Heading 1 снят - заголовок обязан липнуть к следующему
+    абзацу (keepNext), иначе «Вывод» повисает один внизу страницы.
+    styles - {styleId: {'name', 'pbb', 'keep', 'basedOn'}} (pbb/keep -
+    True/False/None); para_records - [(styleId, прямой_pbb, прямой_keep,
+    текст)]. Прямой prop перебивает стиль, у стиля цепочка basedOn.
+    H1 опознаётся по styleId (H1_IDS) или имени стиля (built-in чужих
+    документов)."""
     findings = []
-    for style_id, direct, text in para_records:
-        eff = direct if direct is not None else _style_pbb(styles, style_id)
-        if eff:
-            name = styles.get(style_id, {}).get('name') or style_id or 'Normal'
+    for style_id, direct_pb, direct_keep, text in para_records:
+        name = styles.get(style_id, {}).get('name') or style_id or 'Normal'
+        eff_pb = (direct_pb if direct_pb is not None
+                  else _style_flag(styles, style_id, 'pbb'))
+        if eff_pb:
             findings.append(f'абзац стиля {name} ({text.strip()[:40]!r}): '
                             f'pageBreakBefore включён')
+        if _is_h1(style_id, name):
+            eff_keep = (direct_keep if direct_keep is not None
+                        else _style_flag(styles, style_id, 'keep'))
+            if not eff_keep:
+                findings.append(f'заголовок стиля {name} '
+                                f'({text.strip()[:40]!r}): keepNext '
+                                f'выключен - оторвётся от текста')
     return findings
 
 
-def _style_pbb(styles, style_id):
-    """Эффективный pageBreakBefore стиля по цепочке basedOn; None ->
-    выключен."""
+def _is_h1(style_id, name):
+    """Heading 1: styleId шаблона/чужих Word-документов или имя стиля."""
+    return style_id in H1_IDS or (name or '').strip().lower() == 'heading 1'
+
+
+def _style_flag(styles, style_id, key):
+    """Эффективный pbb/keep стиля по цепочке basedOn; конец цепочки без
+    значения -> выключен (OOXML: отсутствие элемента = false)."""
     seen = set()
     while style_id and style_id in styles and style_id not in seen:
         seen.add(style_id)
         s = styles[style_id]
-        if s['pbb'] is not None:
-            return s['pbb']
+        if s.get(key) is not None:
+            return s[key]
         style_id = s['basedOn']
     return False
+
+
+def lab_numbering_plan(blocks):
+    """ЛБ (--lab, ADR 0001 проекта tosp-lb): план нумерации заголовков.
+
+    Все H1 без номера; H2 нумеруются «N.» с рестартом в каждом разделе,
+    но только ПОСЛЕ «Ход работы» (обязателен - граница); H2 до него
+    («Задачи» и пр.) - без номера; H3 запрещены. Зеркало для docx-слоя -
+    lab_boundary_findings.
+
+    Возвращает (unnumbered - set индексов блоков без номера (все H1 +
+    H2 до «Ход работы»), khod_idx - индекс H1 «Ход работы»,
+    numbered_h2 - set индексов H2 с номером «N.», problems - список
+    текстов ошибок; пуст, если план сходится)."""
+    khod_idx = None
+    for j, b in enumerate(blocks):
+        if b[0] in ('h1', 'h1x', 'h1n') and b[1].strip() == 'Ход работы':
+            khod_idx = j
+            break
+    problems = []
+    if khod_idx is None:
+        problems.append('ЛБ (--lab): нет раздела «# Ход работы» - '
+                        'граница нумерации не найдена')
+        khod_idx = -1
+    unnumbered = set()
+    numbered_h2 = set()
+    for j, b in enumerate(blocks):
+        kind = b[0]
+        if kind in ('h1', 'h1x', 'h1n'):
+            unnumbered.add(j)
+        elif kind in ('h2', 'h2n'):
+            if kind == 'h2n' or j < khod_idx:
+                unnumbered.add(j)
+            else:
+                numbered_h2.add(j)
+        elif kind in ('h3', 'h3n'):
+            problems.append('ЛБ (--lab): H3 запрещены (подразделы глубже '
+                            f'второго уровня): {b[1][:40]!r}')
+    return unnumbered, khod_idx, numbered_h2, problems
+
+
+def lab_boundary_findings(headings, num_fmt):
+    """Докслой-зеркало плана lab_numbering_plan (ADR 0001 tosp-lb).
+
+    headings - [(уровень 1/2/3, numId, текст, jc)] в порядке документа
+    (jc - значение w:jc или None); num_fmt - {numId: lvlText ilvl 0} из
+    numbering.xml (для проверки формата номера H2). Список строк
+    нарушений; [] - граница сходится.
+
+    Правила: все H1 - numId 0; «Ход работы» - по центру (jc center);
+    H2 до «Ход работы» - numId 0; H2 после - живой numId формата «%1.»,
+    один numId на раздел и уникальный между разделами (startOverride
+    даёт рестарт с 1); H3 запрещены."""
+    findings = []
+    khod = next((i for i, (lvl, num, text, _jc) in enumerate(headings)
+                 if lvl == 1 and text.strip() == 'Ход работы'), None)
+    if khod is None:
+        findings.append("нет H1 «Ход работы» - границы нумерации нет")
+        return findings
+    for lvl, num, text, jc in headings[:khod]:
+        t = text.strip()
+        if lvl == 1 and num != '0':
+            findings.append(f'H1 до «Ход работы» должен быть без номера: '
+                            f'{t[:40]!r}')
+        if lvl == 2 and num != '0':
+            findings.append(f'H2 до «Ход работы» должен быть без номера: '
+                            f'{t[:40]!r}')
+        if lvl == 3:
+            findings.append(f'H3 запрещены: {t[:40]!r}')
+    if headings[khod][3] != 'center':
+        findings.append('«Ход работы» должен быть по центру '
+                        f'(jc={headings[khod][3]!r})')
+    seen_num_ids = set()
+    cur_section_ids = []
+    for lvl, num, text, _jc in headings[khod + 1:]:
+        t = text.strip()
+        if lvl == 1:
+            if len(set(cur_section_ids)) > 1:
+                findings.append(f'в разделе несколько разных numId H2 '
+                                f'({", ".join(cur_section_ids)}) - '
+                                'счётчик не начнётся с 1')
+            if cur_section_ids and cur_section_ids[0] in seen_num_ids:
+                findings.append(f'numId H2 {cur_section_ids[0]} '
+                                'переиспользован между разделами - '
+                                'рестарта с 1 не будет')
+            seen_num_ids.update(cur_section_ids)
+            cur_section_ids = []
+        elif lvl == 2:
+            if num == '0':
+                findings.append(f'H2 после «Ход работы» должен быть '
+                                f'нумерованным «N.»: {t[:40]!r}')
+            elif num_fmt.get(num) != '%1.':
+                findings.append(f'H2 нумеруется не форматом «N.» '
+                                f'(numId {num}, формат '
+                                f'{num_fmt.get(num)!r}): {t[:40]!r}')
+            else:
+                cur_section_ids.append(num)
+        elif lvl == 3:
+            findings.append(f'H3 запрещены: {t[:40]!r}')
+    if len(set(cur_section_ids)) > 1:
+        findings.append(f'в разделе несколько разных numId H2 '
+                        f'({", ".join(cur_section_ids)}) - '
+                        'счётчик не начнётся с 1')
+    if cur_section_ids and cur_section_ids[0] in seen_num_ids:
+        findings.append(f'numId H2 {cur_section_ids[0]} '
+                        'переиспользован между разделами - '
+                        'рестарта с 1 не будет')
+    return findings
 
 
 def khod_boundary_findings(headings):
@@ -296,6 +421,14 @@ def khod_boundary_findings(headings):
         if t == 'Вывод':
             if num != '0':
                 findings.append('«Вывод» должен быть без номера (numId 0)')
+        elif 'ИСТОЧНИК' in t.upper():
+            # список источников — служебный раздел: CAPS-заголовок h1x
+            # (dialect.md «Источники»), без номера; он же включает режим
+            # источников (numId 93) — без него валидация ссылок [N]
+            # падает с «есть ссылки [N], но списка источников нет»
+            if num != '0':
+                findings.append('заголовок источников должен быть без '
+                                f'номера (CAPS, numId 0): {t[:40]!r}')
         elif num == '0':
             findings.append(f'H1 после «Ход работы» без номера: {t[:40]!r}')
     return findings
