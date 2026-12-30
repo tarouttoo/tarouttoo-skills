@@ -416,11 +416,17 @@ def validate(path, pr=False, no_pb=False, lab=False):
         if el.tag != qn('w:p') \
                 or el.find(f'{{{M_NS}}}oMath') is None:
             continue
-        ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
-        first = ind.get(qn('w:firstLine')) if ind is not None else '709'
-        if first not in ('0', None):
-            err('формула: не снят отступ первой строки')
-        math_texts.append(''.join(t.text or '' for t in el.iter(qn('w:t'))))
+        # блочная формула несёт только номер «(N)» кроме табов; абзац со
+        # встроенной формулой ($...$ в md) имеет обычный текст с абзацным
+        # отступом - проверка отступа на него не распространяется
+        visible = ''.join(t.text or '' for t in el.iter(qn('w:t'))).strip()
+        is_block = visible == '' or re.fullmatch(r'\(\d+\)', visible)
+        if is_block:
+            ind = el.find(qn('w:pPr') + '/' + qn('w:ind'))
+            first = ind.get(qn('w:firstLine')) if ind is not None else '709'
+            if first not in ('0', None):
+                err('формула: не снят отступ первой строки')
+            math_texts.append(visible)
     for is_err, msg in formula_number_findings(math_texts, pr):
         (err if is_err else warn)(msg)
 

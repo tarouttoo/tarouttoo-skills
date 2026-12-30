@@ -117,7 +117,8 @@ def pr_numbering_plan(blocks):
     unnumbered = set()
     for j, b in enumerate(blocks):
         if b[0] == 'h1':
-            if j <= khod_idx or b[1].strip() == 'Вывод':
+            if j <= khod_idx or b[1].strip() == 'Вывод' \
+                    or 'ИСТОЧНИК' in b[1].upper():
                 unnumbered.add(j)
         elif b[0] in ('h2', 'h3') and j < khod_idx:
             problems.append('ЛБ/ПР: H2/H3 внутри ненумерованного раздела '
@@ -255,7 +256,10 @@ def page_break_findings(styles, para_records):
         name = styles.get(style_id, {}).get('name') or style_id or 'Normal'
         eff_pb = (direct_pb if direct_pb is not None
                   else _style_flag(styles, style_id, 'pbb'))
-        if eff_pb:
+        # исключение владельца (2026-12-29): прямой разрыв страницы перед
+        # заголовком «Список использованных источников» разрешён; стиль-
+        # уровень остаётся нарушением (кейс ПР1)
+        if eff_pb and not (direct_pb and 'ИСТОЧНИК' in text.upper()):
             findings.append(f'абзац стиля {name} ({text.strip()[:40]!r}): '
                             f'pageBreakBefore включён')
         if _is_h1(style_id, name):

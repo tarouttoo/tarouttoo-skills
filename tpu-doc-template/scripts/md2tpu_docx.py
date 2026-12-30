@@ -55,6 +55,7 @@ TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 CENTER = WD_ALIGN_PARAGRAPH.CENTER
 LEFT = WD_ALIGN_PARAGRAPH.LEFT
+JUSTIFY = WD_ALIGN_PARAGRAPH.JUSTIFY
 
 # Правила оформления - один дом tpu_rules.py (копий не держать)
 from tpu_rules import (BULLET_NUM_ID, BODY_WIDTH_CM, CAPTION_RE,
@@ -65,6 +66,42 @@ from tpu_rules import (BULLET_NUM_ID, BODY_WIDTH_CM, CAPTION_RE,
 # LaTeX -> OMML - внутренний seam omml.py: чистая функция, находки-
 # предупреждения возвращает вызывающему (раздаёт в warn)
 from omml import latex_to_omml
+
+def add_markup_runs(p, text):
+    # инлайн-разметка диалекта: **полужирный**, *курсив*
+    pos = 0
+    for m in re.finditer(r'\*\*([^*]+)\*\*|\*([^*]+)\*', text):
+        if m.start() > pos:
+            p.add_run(text[pos:m.start()])
+        if m.group(1) is not None:
+            p.add_run(m.group(1)).font.bold = True
+        else:
+            p.add_run(m.group(2)).font.italic = True
+        pos = m.end()
+    if pos < len(text):
+        p.add_run(text[pos:])
+
+def add_inline_math(p, text):
+    # инлайн-математика диалекта: $...$ -> m:oMath внутри абзаца
+    # (встроенная формула в тексте, как у Word)
+    pos = 0
+    for m in re.finditer(r'\$([^$]+)\$', text):
+        if m.start() > pos:
+            add_markup_runs(p, text[pos:m.start()])
+        latex = m.group(1).strip()
+        try:
+            xml, fwarns = latex_to_omml(latex)
+            for w in fwarns:
+                warn(w)
+            p._p.append(etree.fromstring(xml))
+        except Exception as e:  # noqa: BLE001
+            for w in getattr(e, 'warns', ()):
+                warn(w)
+            err(f'инлайн-формула {latex[:30]!r} не собрана: {e}')
+            p.add_run(latex)
+        pos = m.end()
+    if pos < len(text):
+        add_markup_runs(p, text[pos:])
 
 errors = []
 warnings = []
@@ -162,7 +199,7 @@ def parse_md(text):
             elif kind == 'h1' and title == title.upper() \
                     and re.search(r'[А-ЯЁ]', title):
                 kind = 'h1x'
-            if 'ИСТОЧНИК' in title:
+            if 'ИСТОЧНИК' in title.upper():  # регистронезависимо: и «ИСТОЧНИКОВ», и «источников»
                 src_mode = kind in ('h1', 'h1x')
             elif kind in ('h1', 'h1x'):
                 src_mode = False
@@ -531,6 +568,11 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
                  else 'Heading 3')
         text = fix_dash(block[1], 'заголовок')
         p = doc.add_paragraph(style=style)
+        is_sources = pr and kind == 'h1' \
+            and 'ИСТОЧНИК' in block[1].upper()
+        if is_sources:
+            # владелец (2026-12-29): список источников - с новой страницы
+            p.paragraph_format.page_break_before = True
         if pr and kind != 'h1x':
             # ЛБ/ПР: прямой абзацный отступ 1,25 см всем заголовкам (ADR 0003):
             # нумерация заголовков (left=432, hanging=432) перекрывает отступ
@@ -570,7 +612,7 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             run = p.add_run(text)
             run.font.all_caps = True
         elif kind in ('h1n', 'h2n', 'h3n') \
-                or (pr and idx in unnumbered):
+                or (pr and idx in unnumbered) or is_sources:
             # Заголовок без автономера: маркер {-} (h1n/h2n/h3n) или, в
             # ЛБ/ПР, позиционный план (все H1 до «Ход работы» включительно
             # и «Вывод»); вид нумерованного заголовка (по ширине, с
@@ -594,18 +636,8 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             warn(f'подпись {text[:30]!r} оторвана от объекта (рисунок - '
                  f'подпись сразу за ![](…); таблица/листинг - перед объектом)')
         p = doc.add_paragraph(style='Normal')
-        # инлайн-разметка диалекта: **полужирный**, *курсив*
-        pos = 0
-        for m in re.finditer(r'\*\*([^*]+)\*\*|\*([^*]+)\*', text):
-            if m.start() > pos:
-                p.add_run(text[pos:m.start()])
-            if m.group(1) is not None:
-                p.add_run(m.group(1)).font.bold = True
-            else:
-                p.add_run(m.group(2)).font.italic = True
-            pos = m.end()
-        if pos < len(text):
-            p.add_run(text[pos:])
+        # инлайн-диалект: **полужирный**, *курсив*, $формула$ (OMML в тексте)
+        add_inline_math(p, text)
         return place(p)
 
     if kind == 'bullets':
@@ -665,13 +697,14 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             for c, cell_text in enumerate(row):
                 p = table.cell(r, c).paragraphs[0]
                 p.style = doc.styles['Таблицы']
-                run = p.add_run(fix_dash(cell_text, 'ячейка таблицы'))
-                run.font.size = Twips(240)  # 12 pt
-                if r == 0:
-                    run.font.bold = True
-                    p.alignment = CENTER
-                else:
-                    p.alignment = LEFT
+                add_inline_math(p, fix_dash(cell_text, 'ячейка таблицы'))
+                # 12 pt для текстовых прогонов; инлайн-формулы остаются
+                # в шрифте математики документа
+                for run in p.runs:
+                    run.font.size = Twips(240)  # 12 pt
+                    if r == 0:
+                        run.font.bold = True
+                p.alignment = CENTER if r == 0 else LEFT
         return mv(table._tbl, prev)
 
     if kind == 'img':
