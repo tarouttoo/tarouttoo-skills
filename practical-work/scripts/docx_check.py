@@ -2,12 +2,21 @@
 """Жанровый гейт docx учебного отчёта (ПР/ЛБ) - тонкий adapter.
 
 Использование:
-  docx_check.py ОТЧЁТ.docx [--no-page-breaks]
+  docx_check.py ОТЧЁТ.docx [--no-page-breaks] [--lab]
+
+  --lab  диалект лабораторной tosp-lb (ADR 0001 проекта): граница
+         «Ход работы» проверяется зеркалом lab_boundary_findings (все H1
+         без номера, «Ход работы» по центру, H2 после границы - numId
+         формата «%1.» уникальный на раздел, H2 до - без номера, H3
+         запрещены). Без флага - зеркало ADR 0002 (позиционная
+         нумерация H1 после «Ход работы»).
 
   --no-page-breaks  режим ЛБ/ПР: включённый pageBreakBefore - нарушение.
                     Проверяется эффективный разрыв: прямой prop абзаца
                     перебивает стиль (у ПР1 разрыв жил в стиле Heading 1,
-                    а styles.manage его не показывал). Без флага проверка
+                    а styles.manage его не показывал); у Heading 1 без
+                    разрыва обязан быть keepNext (иначе заголовок
+                    повисает внизу страницы). Без флага проверка
                     пропускается (ВКР: разрывы у H1 нужны).
 
 Гейт: exit 0 - ноль нарушений, exit 1 - есть нарушения, 2 - ошибка запуска
@@ -25,7 +34,9 @@ venv - реальное условие практикума), все прави�
 - caption_text_findings / caption_order_findings: разделитель подписи -
   строго en dash; в ПР/ЛБ сквозная нумерация «N – …» без точки, 1..K по
   каждому типу; дубли;
-- page_break_findings: эффективный pageBreakBefore (с --no-page-breaks);
+- page_break_findings: эффективный pageBreakBefore и keepNext Heading 1
+  (с --no-page-breaks): разрыв запрещён, у заголовка без разрыва обязан
+  быть keepNext - иначе повисает внизу страницы;
 - khod_boundary_findings: граница нумерации «Ход работы» - до него все H1
   без номера и без H2/H3, после - нумерованные (кроме «Вывод»);
 - formula_number_findings: сквозные номера «(N)» у правого края, (N.M) -
@@ -46,7 +57,8 @@ try:
                            HEADING_NAME_LEVELS, TEXT_PARTS_RE,
                            caption_order_findings, caption_text_findings,
                            formula_number_findings, khod_boundary_findings,
-                           onoff, page_break_findings, text_findings)
+                           lab_boundary_findings, onoff,
+                           page_break_findings, text_findings)
 except ImportError as e:
     print(f'docx_check: не найти tpu_rules (ожидался соседний скилл '
           f'tpu-doc-template/scripts/tpu_rules.py): {e}', file=sys.stderr)
@@ -57,7 +69,7 @@ M_NS = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 
 
 def load_styles(zf):
-    """styleId -> {name, pbb (True/False/None), basedOn} для стилей абзацев."""
+    """styleId -> {name, pbb/keep (True/False/None), basedOn} для стилей абзацев."""
     styles = {}
     try:
         root = ET.fromstring(zf.read("word/styles.xml"))
@@ -69,20 +81,52 @@ def load_styles(zf):
         name_el = st.find(W_NS + "name")
         based_el = st.find(W_NS + "basedOn")
         pbb_el = st.find(W_NS + "pPr/" + W_NS + "pageBreakBefore")
+        keep_el = st.find(W_NS + "pPr/" + W_NS + "keepNext")
         styles[st.get(W_NS + "styleId")] = {
             "name": name_el.get(W_NS + "val", "") if name_el is not None else "",
             "pbb": onoff(pbb_el.get(W_NS + "val"))
             if pbb_el is not None else None,
+            "keep": onoff(keep_el.get(W_NS + "val"))
+            if keep_el is not None else None,
             "basedOn": based_el.get(W_NS + "val")
             if based_el is not None else None,
         }
     return styles
 
 
+def numbering_formats(zf):
+    """{numId: lvlText ilvl 0} из numbering.xml - проверка формата номера
+    H2 в --lab (живой numId должен нести формат «%1.»)."""
+    fmts = {}
+    try:
+        root = ET.fromstring(zf.read("word/numbering.xml"))
+    except KeyError:
+        return fmts
+    abstract_lvl0 = {}
+    for ab in root.iter(W_NS + "abstractNum"):
+        for lvl in ab.iter(W_NS + "lvl"):
+            if lvl.get(W_NS + "ilvl") != "0":
+                continue
+            lt = lvl.find(W_NS + "lvlText")
+            if lt is not None:
+                abstract_lvl0[ab.get(W_NS + "abstractNumId")] = \
+                    lt.get(W_NS + "val")
+            break
+    for num in root.iter(W_NS + "num"):
+        ab = num.find(W_NS + "abstractNumId")
+        if ab is None:
+            continue
+        fmt = abstract_lvl0.get(ab.get(W_NS + "val"))
+        if fmt is not None:
+            fmts[num.get(W_NS + "numId")] = fmt
+    return fmts
+
+
 def para_facts(p, styles):
-    """(styleId, прямой pageBreakBefore, numId, текст) абзаца."""
+    """(styleId, прямой pageBreakBefore, прямой keepNext, numId, текст, jc)
+    абзаца."""
     ppr = p.find(W_NS + "pPr")
-    style, direct, num = None, None, None
+    style, direct, direct_keep, num, jc = None, None, None, None, None
     if ppr is not None:
         ps = ppr.find(W_NS + "pStyle")
         if ps is not None:
@@ -90,16 +134,23 @@ def para_facts(p, styles):
         pb = ppr.find(W_NS + "pageBreakBefore")
         if pb is not None:
             direct = onoff(pb.get(W_NS + "val"))
+        kn = ppr.find(W_NS + "keepNext")
+        if kn is not None:
+            direct_keep = onoff(kn.get(W_NS + "val"))
         nm = ppr.find(W_NS + "numPr/" + W_NS + "numId")
         if nm is not None:
             num = nm.get(W_NS + "val")
+        j = ppr.find(W_NS + "jc")
+        if j is not None:
+            jc = j.get(W_NS + "val")
     text = "".join(t.text or "" for t in p.iter(W_NS + "t"))
-    return style, direct, num, text
+    return style, direct, direct_keep, num, text, jc
 
 
 def main(argv):
     args = [a for a in argv[1:] if not a.startswith("-")]
     no_pb = "--no-page-breaks" in argv
+    lab = "--lab" in argv
     if len(args) != 1:
         print(__doc__)
         return 2
@@ -131,12 +182,12 @@ def main(argv):
     heading_records = []
     math_texts = []
     for p in root.iter(W_NS + "p"):
-        style, direct, num, text = para_facts(p, styles)
-        para_records.append((style, direct, text))
+        style, direct, direct_keep, num, text, jc = para_facts(p, styles)
+        para_records.append((style, direct, direct_keep, text))
         sname = styles.get(style, {}).get("name") or ""
         lvl = HEADING_NAME_LEVELS.get(sname.lower())
         if lvl:
-            heading_records.append((lvl, num, text))
+            heading_records.append((lvl, num, text, jc))
         if p.find(".//" + M_NS + "oMath") is not None:
             math_texts.append(text)
         m = CAPTION_PREFIX_RE.match(text)
@@ -155,8 +206,14 @@ def main(argv):
         for finding in page_break_findings(styles, para_records):
             violations.append(f"[page-breaks] {finding}")
 
-    for finding in khod_boundary_findings(heading_records):
-        violations.append(f"[заголовки] {finding}")
+    if lab:
+        for finding in lab_boundary_findings(heading_records,
+                                             numbering_formats(zf)):
+            violations.append(f"[заголовки] {finding}")
+    else:
+        for finding in khod_boundary_findings(
+                [(l, n, t) for l, n, t, _jc in heading_records]):
+            violations.append(f"[заголовки] {finding}")
 
     for is_err, msg in formula_number_findings(math_texts, pr=True):
         if is_err:

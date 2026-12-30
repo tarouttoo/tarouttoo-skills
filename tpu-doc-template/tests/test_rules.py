@@ -20,8 +20,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
 
 try:
     from tpu_rules import (caption_order_findings, caption_text_findings,
-                           formula_number_findings, normalize_dashes, onoff,
-                           page_break_findings, text_findings)
+                           formula_number_findings, khod_boundary_findings,
+                           lab_boundary_findings, lab_numbering_plan,
+                           normalize_dashes, onoff, page_break_findings,
+                           text_findings)
 except ImportError as e:
     print('tpu_rules недоступен (запуск из tpu-doc-template?): %s' % e,
           file=sys.stderr)
@@ -135,33 +137,158 @@ finds('формулы: без номера в обычной сборке - пр
       formula_number_findings(['F = S'], False),
       [(False, 'без номера')])
 
-# ---------------------------------------------- pageBreakBefore в ЛБ/ПР
+# ---------------------------------------------- pageBreakBefore/keepNext
+# в ЛБ/ПР: разрывы запрещены; у Heading 1 без разрыва обязан быть
+# keepNext (иначе заголовок повисает внизу страницы). Записи абзацев -
+# (styleId, прямой_pbb, прямой_keep, текст), стили - {id: {name, pbb,
+# keep, basedOn}}.
 finds('pbb: прямой prop у абзаца - нарушение',
-      page_break_findings({}, [('Normal', True, 'Введение')]),
+      page_break_findings({}, [('Normal', True, None, 'Введение')]),
       [(None, 'pageBreakBefore')])
 finds('pbb: прямой False перебивает стиль',
-      page_break_findings({'1': {'name': 'А', 'pbb': True,
-                                 'basedOn': None}},
-                          [('1', False, 'Введение')]), [])
-finds('pbb: у стиля включён',
+      page_break_findings({'5': {'name': 'А', 'pbb': True,
+                                 'keep': None, 'basedOn': None}},
+                          [('5', False, None, 'Введение')]), [])
+finds('pbb: у стиля включён (H1 - плюс следствие keepNext выключен)',
       page_break_findings({'1': {'name': 'Заголовок 1', 'pbb': True,
-                                 'basedOn': None}},
-                          [('1', None, 'Введение')]),
-      [(None, 'Заголовок 1')])
+                                 'keep': None, 'basedOn': None}},
+                          [('1', None, None, 'Введение')]),
+      [(None, 'Заголовок 1'), (None, 'keepNext выключен')])
 finds('pbb: цепочка basedOn наследует включённый',
-      page_break_findings({'1': {'name': 'А', 'pbb': True, 'basedOn': None},
-                           '20': {'name': 'Б', 'pbb': None,
+      page_break_findings({'1': {'name': 'А', 'pbb': True, 'keep': None,
+                                 'basedOn': None},
+                           '20': {'name': 'Б', 'pbb': None, 'keep': None,
                                   'basedOn': '1'}},
-                          [('20', None, 'x')]),
+                          [('20', None, None, 'x')]),
       [(None, 'pageBreakBefore')])
 finds('pbb: False по цепочке глушит',
-      page_break_findings({'1': {'name': 'А', 'pbb': False,
+      page_break_findings({'1': {'name': 'А', 'pbb': False, 'keep': None,
                                  'basedOn': None},
-                           '20': {'name': 'Б', 'pbb': None,
+                           '20': {'name': 'Б', 'pbb': None, 'keep': None,
                                   'basedOn': '1'}},
-                          [('20', None, 'x')]), [])
+                          [('20', None, None, 'x')]), [])
 finds('pbb: неизвестный стиль без прямого prop - выключен',
-      page_break_findings({}, [('9', None, 'x')]), [])
+      page_break_findings({}, [('9', None, None, 'x')]), [])
+
+finds('keep: H1 без keepNext (стиль) - нарушение',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': None, 'basedOn': None}},
+                          [('1', None, None, 'Вывод')]),
+      [(None, 'keepNext выключен')])
+finds('keep: H1 с keepNext в стиле - чисто',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': True, 'basedOn': None}},
+                          [('1', None, None, 'Вывод')]), [])
+finds('keep: прямой keep перебивает выключенный стиль',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': False, 'basedOn': None}},
+                          [('1', None, True, 'Вывод')]), [])
+finds('keep: прямой keep false у H1 - нарушение',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': True, 'basedOn': None}},
+                          [('1', None, False, 'Вывод')]),
+      [(None, 'keepNext выключен')])
+finds('keep: keep наследуется по цепочке basedOn',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': True, 'basedOn': None},
+                           '30': {'name': 'Раздел', 'pbb': None,
+                                  'keep': None, 'basedOn': '1'}},
+                          [('30', None, None, 'Цель')]), [])
+finds('keep: цепочка без keep в конце - нарушение (H1 по styleId)',
+      page_break_findings({'b0': {'name': 'База', 'pbb': None,
+                                  'keep': None, 'basedOn': None},
+                           '1': {'name': 'Мой раздел', 'pbb': None,
+                                 'keep': None, 'basedOn': 'b0'}},
+                          [('1', None, None, 'Цель')]),
+      [(None, 'keepNext выключен')])
+finds('keep: не-H1 без keepNext - не нарушение (правило только для H1)',
+      page_break_findings({'20': {'name': 'Heading 2', 'pbb': None,
+                                  'keep': None, 'basedOn': None}},
+                          [('20', None, None, 'Подготовка')]), [])
+finds('keep: H1 по имени стиля (styleId не из H1_IDS) - нарушение',
+      page_break_findings({'h1a': {'name': 'heading 1', 'pbb': False,
+                                   'keep': None, 'basedOn': None}},
+                          [('h1a', None, None, 'Вывод')]),
+      [(None, 'keepNext выключен')])
+finds('keep: явный off-атрибут у стиля читается как выключенный',
+      page_break_findings({'1': {'name': 'Heading 1', 'pbb': False,
+                                 'keep': False, 'basedOn': None}},
+                          [('1', None, None, 'Вывод')]),
+      [(None, 'keepNext выключен')])
+
+# --------------------------------- план ЛБ --lab (ADR 0001 tosp-lb)
+LAB_BLOCKS = [
+    ('h1', 'Цель работы'), ('h2', 'Задачи'), ('p', 'текст задач'),
+    ('h1', 'Оборудование и материалы'), ('h1', 'Краткие теоретические сведения'),
+    ('h1', 'Ход работы'), ('h2', 'Подготовка опытов'), ('h2', 'Обработка'),
+    ('h1', 'Анализ результатов'), ('h2', 'Разбор кейса'),
+    ('h1', 'Вывод'),
+]
+eq('lab-план: наборы', lab_numbering_plan(LAB_BLOCKS)[:3],
+   ({0, 1, 3, 4, 5, 8, 10}, 5, {6, 7, 9}))
+eq('lab-план: ошибок нет', lab_numbering_plan(LAB_BLOCKS)[3], [])
+eq('lab-план: нет «Ход работы» - ошибка границы',
+   lab_numbering_plan([('h1', 'Цель работы'), ('h1', 'Вывод')])[3],
+   ['ЛБ (--lab): нет раздела «# Ход работы» - граница нумерации не найдена'])
+finds('lab-план: H3 запрещён',
+      lab_numbering_plan([('h1', 'Ход работы'), ('h3', 'мелкий')])[3],
+      [(None, 'H3 запрещены')])
+finds('lab-план: h3n тоже запрещён',
+      lab_numbering_plan([('h3n', 'мелкий')])[3],
+      [(None, 'граница нумерации не найдена'), (None, 'H3 запрещены')])
+
+# --------------------------------- зеркало ЛБ --lab (docx-слой)
+# записи (lvl, numId, текст, jc); num_fmt - формат ilvl 0 numId
+NUM_FMT = {'0': None, '38': '%1.', '39': '%1.', '91': '%1)', '93': '%1.'}
+finds('lab-зеркало: корректный документ',
+      lab_boundary_findings([
+          (1, '0', 'Цель работы', None), (2, '0', 'Задачи', None),
+          (1, '0', 'Ход работы', 'center'), (2, '38', 'Подготовка', None),
+          (2, '38', 'Обработка', None), (1, '0', 'Анализ результатов', None),
+          (1, '0', 'Вывод', None)], NUM_FMT), [])
+finds('lab-зеркало: нет «Ход работы»',
+      lab_boundary_findings([(1, '0', 'Цель работы', None)], NUM_FMT),
+      [(None, 'границы нумерации нет')])
+finds('lab-зеркало: H1 с номером',
+      lab_boundary_findings([
+          (1, '91', 'Цель работы', None), (1, '0', 'Ход работы', 'center'),
+          (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'H1 до «Ход работы» должен быть без номера')])
+finds('lab-зеркало: «Ход работы» не по центру',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', None), (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'должен быть по центру')])
+finds('lab-зеркало: H2 до границы с номером',
+      lab_boundary_findings([
+          (1, '0', 'Цель работы', None), (2, '38', 'Задачи', None),
+          (1, '0', 'Ход работы', 'center'), (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'H2 до «Ход работы» должен быть без номера')])
+finds('lab-зеркало: H2 после границы без номера',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', 'center'), (2, '0', 'Опыт 1', None),
+          (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'должен быть нумерованным «N.»')])
+finds('lab-зеркало: H2 с чужим форматом (не «%1.»)',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', 'center'), (2, '91', 'Опыт 1', None),
+          (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'не форматом «N.»')])
+finds('lab-зеркало: numId H2 переиспользован между разделами',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', 'center'), (2, '38', 'Опыт 1', None),
+          (1, '0', 'Анализ результатов', None), (2, '38', 'Кейс', None),
+          (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'переиспользован между разделами')])
+finds('lab-зеркало: два numId в одном разделе',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', 'center'), (2, '38', 'Опыт 1', None),
+          (2, '39', 'Опыт 2', None), (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'несколько разных numId H2')])
+finds('lab-зеркало: H3 запрещён',
+      lab_boundary_findings([
+          (1, '0', 'Ход работы', 'center'), (3, '0', 'мелкий', None),
+          (1, '0', 'Вывод', None)], NUM_FMT),
+      [(None, 'H3 запрещены')])
 
 if fails:
     print('РАСХОЖДЕНИЯ (%d):' % len(fails), file=sys.stderr)

@@ -61,10 +61,15 @@ def esc(t):
 
 # Рендер OMML как у Word: Cambria Math на каждом run, ctrlPr со шрифтом
 # и курсивом на структурах, кириллица прямым начертанием (ADR 0003).
+# w:sz 28 (14 pt) закреплён явно: без него Word наследует docDefaults
+# (в шаблоне sz нет — размер математики недетерминирован), а LibreOffice
+# подставляет свой дефолт Math 12 pt — формулы плывут относительно тела.
 MATH_RPR = ('<w:rPr><w:rFonts w:ascii="Cambria Math" '
-            'w:hAnsi="Cambria Math"/></w:rPr>')
+            'w:hAnsi="Cambria Math"/><w:sz w:val="28"/>'
+            '<w:szCs w:val="28"/></w:rPr>')
 MATH_CTRLPR = ('<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" '
-               'w:hAnsi="Cambria Math"/><w:i/></w:rPr></m:ctrlPr>')
+               'w:hAnsi="Cambria Math"/><w:i/><w:sz w:val="28"/>'
+               '<w:szCs w:val="28"/></w:rPr></m:ctrlPr>')
 UPRIGHT = '<m:rPr><m:nor/><m:sty m:val="p"/></m:rPr>'
 FUNC_UPRIGHT = '<m:rPr><m:sty m:val="p"/></m:rPr>'
 CYR = re.compile(r'[а-яА-ЯёЁ]')
@@ -235,10 +240,12 @@ class LatexParser:
 def upright_cyrillic(omml):
     """Кириллица в формуле - прямым начертанием (m:nor + m:sty p): латинские
     переменные остаются курсивом, кириллические индексы и единицы - прямые
-    (ГОСТ 2.105; так было в бэкапе)."""
-    run_re = re.compile(r'<m:r>(<w:rPr><w:rFonts w:ascii="Cambria Math" '
-                        r'w:hAnsi="Cambria Math"/></w:rPr>)'
-                        r'<m:t xml:space="preserve">([^<]*)</m:t></m:r>')
+    (ГОСТ 2.105; так было в бэкапе). Pattern собирается из MATH_RPR, а не
+    копией формы: смена константы (напр., w:sz для LibreOffice) больше не
+    ломает апгрейд молча - тесты test_omml/regression_check держат seam."""
+    run_re = re.compile(
+        r'<m:r>(' + re.escape(MATH_RPR) + r')'
+        r'<m:t xml:space="preserve">([^<]*)</m:t></m:r>')
 
     def repl(m):
         if not CYR.search(m.group(2)):

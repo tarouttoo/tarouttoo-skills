@@ -16,8 +16,16 @@
           номера подписей/формул, граница нумерации «Ход работы».
           Без флага - прежнее строгое поведение целиком.
 
+    --lab диалект лабораторной tosp-lb (ADR 0001 проекта), включает --pr:
+          граница «Ход работы» проверяется по зеркалу lab_boundary_findings
+          (все H1 без номера, «Ход работы» по центру, H2 после границы -
+          numId формата «%1.» уникальный на раздел, H2 до - без номера,
+          H3 запрещены).
+
     --no-page-breaks  жанр ЛБ/ПР: включённый pageBreakBefore - нарушение
-          (прямой prop абзаца перебивает стиль; у стиля - цепочка basedOn).
+          (прямой prop абзаца перебивает стиль; у стиля - цепочка basedOn);
+          у Heading 1 обязан быть включён keepNext (разрыв снят - заголовок
+          липнет к тексту, иначе повисает внизу страницы).
           Без флага проверка пропускается (ВКР: разрывы у H1 нужны).
 
 Жанровые проверки (плейсхолдеры EQ/SUB, allow-маркеры, подписи, формулы,
@@ -44,8 +52,8 @@ from tpu_rules import (A4_TWIPS, BOOKMARK, CAPTION_MAX_LEN,
                        STYLE_CAPTION_FIGURE, STYLE_CAPTION_TABLE,
                        caption_order_findings, caption_text_findings,
                        formula_number_findings, khod_boundary_findings,
-                       onoff, page_break_findings, text_findings,
-                       EM_DASH)
+                       lab_boundary_findings, onoff, page_break_findings,
+                       text_findings, EM_DASH)
 
 CENTER = WD_ALIGN_PARAGRAPH.CENTER
 
@@ -79,7 +87,7 @@ def iter_body_between(body, start_el):
         node = node.getnext()
 
 
-def validate(path, pr=False, no_pb=False):
+def validate(path, pr=False, no_pb=False, lab=False):
     doc = Document(path)
     body = doc.element.body
 
@@ -145,11 +153,20 @@ def validate(path, pr=False, no_pb=False):
             lvl = (1 if sid in H1_IDS else 2 if sid in H2_IDS
                    else 3 if sid in H3_IDS else None)
             if lvl:
+                jc_el = el.find(qn('w:pPr') + '/' + qn('w:jc'))
+                jc = jc_el.get(qn('w:val')) if jc_el is not None else None
                 headings.append(
                     (lvl, para_num_id_from_el(el),
-                     ''.join(t.text or '' for t in el.iter(qn('w:t')))))
-        for finding in khod_boundary_findings(headings):
-            err(f'заголовки: {finding}')
+                     ''.join(t.text or '' for t in el.iter(qn('w:t'))),
+                     jc))
+        if lab:
+            for finding in lab_boundary_findings(headings,
+                                                 numbering_formats(doc)):
+                err(f'заголовки: {finding}')
+        else:
+            for finding in khod_boundary_findings(
+                    [(l, n, t) for l, n, t, _jc in headings]):
+                err(f'заголовки: {finding}')
     # Эффективный pageBreakBefore: жанр ЛБ/ПР, только с --no-page-breaks
     if no_pb:
         styles_facts = {}
@@ -159,6 +176,7 @@ def validate(path, pr=False, no_pb=False):
             styles_facts[s.style_id] = {
                 'name': s.name,
                 'pbb': s.paragraph_format.page_break_before,
+                'keep': s.paragraph_format.keep_with_next,
                 'basedOn': s.base_style.style_id
                 if s.base_style is not None else None,
             }
@@ -170,8 +188,11 @@ def validate(path, pr=False, no_pb=False):
             sid = pstyle.get(qn('w:val')) if pstyle is not None else ''
             pb = el.find(qn('w:pPr') + '/' + qn('w:pageBreakBefore'))
             direct = onoff(pb.get(qn('w:val'))) if pb is not None else None
+            kn = el.find(qn('w:pPr') + '/' + qn('w:keepNext'))
+            direct_keep = (onoff(kn.get(qn('w:val')))
+                           if kn is not None else None)
             para_records.append(
-                (sid, direct,
+                (sid, direct, direct_keep,
                  ''.join(t.text or '' for t in el.iter(qn('w:t')))))
         for finding in page_break_findings(styles_facts, para_records):
             err(f'page-breaks: {finding}')
@@ -227,6 +248,13 @@ def validate(path, pr=False, no_pb=False):
     prev_num = None
     for el in body_els:
         if el.tag != qn('w:p'):
+            continue
+        # заголовки с numPr (ЛБ --lab: H2 «N.») - не перечисления, их ведёт
+        # граница нумерации (lab_boundary_findings)
+        style_el = el.find(qn('w:pPr') + '/' + qn('w:pStyle'))
+        if style_el is not None \
+                and style_el.get(qn('w:val')) in HEADING_IDS:
+            prev_num = None
             continue
         num_id = para_num_id_from_el(el)
         if num_id in (None, '0'):
@@ -444,6 +472,38 @@ def validate(path, pr=False, no_pb=False):
     return len(errors)
 
 
+def numbering_formats(doc):
+    """{numId: lvlText ilvl 0} из numbering.xml - проверка формата номера
+    H2 в --lab (живой numId должен нести формат «%1.»)."""
+    fmts = {}
+    for part in doc.part.package.iter_parts():
+        if part.partname != '/word/numbering.xml':
+            continue
+        root = getattr(part, '_element', None)
+        if root is None:
+            from lxml import etree
+            root = etree.fromstring(part.blob)
+        abstract_lvl0 = {}
+        for ab in root.findall(qn('w:abstractNum')):
+            for lvl in ab.findall(qn('w:lvl')):
+                if lvl.get(qn('w:ilvl')) != '0':
+                    continue
+                lt = lvl.find(qn('w:lvlText'))
+                if lt is not None:
+                    abstract_lvl0[ab.get(qn('w:abstractNumId'))] = \
+                        lt.get(qn('w:val'))
+                break
+        for num in root.findall(qn('w:num')):
+            ab = num.find(qn('w:abstractNumId'))
+            if ab is None:
+                continue
+            fmt = abstract_lvl0.get(ab.get(qn('w:val')))
+            if fmt is not None:
+                fmts[num.get(qn('w:numId'))] = fmt
+        break
+    return fmts
+
+
 def para_num_id_from_el(el):
     num_id = el.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId'))
     return num_id.get(qn('w:val')) if num_id is not None else None
@@ -470,8 +530,9 @@ if __name__ == '__main__':
     if not sys.argv[1:]:
         print(__doc__)
         sys.exit(2)
-    result = validate(sys.argv[1], '--pr' in sys.argv,
-                      '--no-page-breaks' in sys.argv)
+    lab = '--lab' in sys.argv
+    result = validate(sys.argv[1], '--pr' in sys.argv or lab,
+                      '--no-page-breaks' in sys.argv, lab=lab)
     for w in warnings:
         print(f'ПРЕДУПРЕЖДЕНИЕ: {w}', file=sys.stderr)
     for e in errors:

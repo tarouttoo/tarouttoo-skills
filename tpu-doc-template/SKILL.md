@@ -28,17 +28,19 @@ description: >
   с этим текстом или dialect.md - баг одного из двух, правь одно место.
 - `scripts/md2tpu_docx.py` - конвертер `md -> docx` на копии шаблона; для
   практических/лабораторных - с флагом `--pr` (без титульника, разделы
-  сплошным потоком).
+  сплошным потоком); для лабораторных tosp-lb - `--lab` (ADR 0001
+  проекта: H1 без номеров, «Ход работы» по центру, H2 «N.» с рестартом
+  по разделам); `--title-only` - рендер одного титульника.
 - `scripts/omml.py` - LaTeX -> OMML (внутренний seam конвертера): чистая
   `latex_to_omml(latex) -> (xml, warnings)`, находки раздаёт вызывающий.
   base_token/upright_cyrillic - string-munging по собственной serialization:
   смена MATH_RPR/формы руна ломает их молча - менять только с зелёными
   test_omml и regression_check.
 - `tests/regression_pr2.md` (+ `regression_pr2_expected.docx`) - регрессионный
-  fixture: копия текущего `~/Projects/tosp/ПР 2/ПР2_режимы_мехсварки.docx`
-  (диалект ADR 0002: «Ход работы», сквозные номера, «Вывод»).
+  fixture: копия текущего `~/Projects/tosp/ПР 2/ПР2_режимы_мехсварки.md`
+  (диалект ADR 0001, --lab - так собирает проект).
 - `tests/regression_check.py` - исполняемая регрессия (`.venv/bin/python
-  tests/regression_check.py`): собирает fixture `--pr`, сравнивает с expected
+  tests/regression_check.py`): собирает fixture `--pr --lab`, сравнивает с expected
   по блокам тела в порядке документа - 98 блоков: тексты абзацев, счёт
   OMML-формул, ячейки таблиц; расхождение - номер блока и diff, exit 0/1.
   Expected пересобирается только явным `--rebuild-expected`: осознанное
@@ -63,7 +65,7 @@ description: >
 1. Написать `документ.md` по dialect.md; поля титульника - в front-matter
    (`--- LAB_NO: 1 ---`) поверх профиля курса `титул.yaml` рядом с файлом
    (ключи: `DEPARTMENT, DIRECTION, OOP, GROUP, STUDENT, TEACHER_POST,
-   TEACHER, DISCIPLINE, LAB_NO`).
+   TEACHER, DISCIPLINE, WORK_TYPE, LAB_NO`).
 2. `.venv/bin/python scripts/tpu_build.py документ.md [документ.docx]
    [--pdf]` - сборка и проверки одной командой: конвертер, валидатор
    (в --pr - гейт docx_check практикума). Критерий готовности: exit 0
@@ -161,12 +163,17 @@ Table Grid/12 pt, листинг в рамке, табуляции формул,
 ### Лабораторные и практические работы
 
 Для лабораторных (ЛБ) и практических (ПР) работ документ собирается по
-основному скиллу, с двумя отличиями:
+основному скиллу, с двумя отличиями. Диалекты жанра: `--pr` (ADR 0002 -
+позиционная нумерация H1) и `--lab` (ADR 0001 tosp-lb - H1 без номеров,
+H2 «N.» с рестартом; см. dialect.md). Ниже - общее и диалект `--pr`:
 
 - **Заголовки без разрыва страницы.** Разделы идут сплошным потоком:
   после копирования `template.docx` снять pageBreakBefore у каждого
-  `Heading 1` - `para.pageBreakBefore {value:false}`; `Heading 2/3`
-  остаются как есть.
+  `Heading 1` - `para.pageBreakBefore {value:false}` - и включить
+  keepNext у каждого `Heading 1` - `para.keepNext {value:true}`:
+  разрыв снят, и без keepNext заголовок повисает один внизу страницы
+  (в конвертере --pr то же делает стиль); `Heading 2/3` остаются
+  как есть (keepNext несёт уже шаблон).
 - **Нумерация с позиции.** Без номера - все H1 от начала работы до
   «Ход работы» включительно (сам «Ход работы» обязателен - граница
   нумерации, ставится после предварительных этапов); после него H1
@@ -192,7 +199,7 @@ Table Grid/12 pt, листинг в рамке, табуляции формул,
 | Применить стиль | `wordcraft_execute {command:"para.style", params:{style:"Heading 2"}}` (или `para.normal`); `para.heading1/2/3` стили шаблона не находят - только `para.style` по имени, карту имён/id даёт `styles.list` |
 | Заголовки | `para.style {style:"Heading 1"}`, `"Heading 2"`, `"Heading 3"` |
 | Заголовок без номера (служебный) | `para.style {style:"Heading 1"}` → `para.numbering {off:true}` → `format.allCaps` → `para.align {value:"center"}` → `para.indents {left:0, firstLine:0}` |
-| Снять разрыв H1 (ЛБ/ПР) | `para.pageBreakBefore {value:false}` на каждом `Heading 1` |
+| Снять разрыв H1 (ЛБ/ПР) | `para.pageBreakBefore {value:false}` на каждом `Heading 1`, затем `para.keepNext {value:true}` - без keepNext заголовок повисает внизу страницы |
 | Заголовки H1 без номера (ЛБ/ПР: всё до «Ход работы» + «Вывод») | `para.style {style:"Heading 1"}` → `para.numbering {off:true}`; вид нумерованного заголовка сохраняется (без allCaps/центра); отступ всем заголовкам — `para.indents {left:0, firstLine:35.4}` (нумерация перекрывает отступ стиля) |
 | Таблица со стилем | `wordcraft_insert_table {values, header:true, style:"Table Grid"}`, затем выделить её и `format.size {size:12}` |
 | Картинка по центру | `insert.picture {path, width}`, затем `para.align {value:"center"}` и снять отступ: `para.indents {left:0, firstLine:0}` |

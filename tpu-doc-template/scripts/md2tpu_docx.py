@@ -6,16 +6,27 @@
 
 Использование:
     md2tpu_docx.py <input.md> <output.docx> [--pdf] [--title-profile путь] [--pr]
-                   [--first-page-number N]
+                   [--lab] [--first-page-number N] [--title-only]
 
     --pr  режим практической/лабораторной работы: без титульного листа
           (титульник пользователь делает сам), разделы сплошным потоком
-          (разрыв Heading 1 гасится в стиле), поля титульника не нужны.
+          (разрыв Heading 1 гасится в стиле, взамен включён keepNext -
+          заголовок не повисает внизу страницы), поля титульника не нужны.
+
+    --lab диалект лабораторной tosp-lb (ADR 0001 проекта), включает --pr:
+          все H1 без номера, «Ход работы» - по центру (граница нумерации,
+          обязательна), H2 после «Ход работы» нумеруются «N.» с рестартом
+          в каждом разделе (свежий numId формата «%1.» на раздел), H2 до
+          границы - без номера, H3 запрещены.
 
     --first-page-number N  стартовый номер страницы тела (только с --pr;
           по умолчанию 1, поведение прежнее). При N>1 в sectPr добавляется
           <w:pgNumType w:start="N"/> - тело начинается со страницы N
           (приёмка спеки: тело нумеруется со стр. 2 после титульника).
+
+    --title-only  только титульный лист: копия шаблона без тела и демо-
+          галереи, плейсхолдеры заполнены. Для отдельного рендера
+          титульника (soffice -> pdf) и мержа с телом в единый PDF.
 
 Зависимости: python-docx. Окружение:
     uv venv .venv && uv pip install --python .venv/bin/python python-docx
@@ -48,7 +59,8 @@ LEFT = WD_ALIGN_PARAGRAPH.LEFT
 # Правила оформления - один дом tpu_rules.py (копий не держать)
 from tpu_rules import (BULLET_NUM_ID, BODY_WIDTH_CM, CAPTION_RE,
                        LETTER_ABSTRACT, NUM_ABSTRACT, SOURCES_NUM_ID,
-                       W_NS, normalize_dashes, pr_numbering_plan)
+                       W_NS, lab_numbering_plan, normalize_dashes,
+                       pr_numbering_plan)
 
 # LaTeX -> OMML - внутренний seam omml.py: чистая функция, находки-
 # предупреждения возвращает вызывающему (раздаёт в warn)
@@ -315,6 +327,32 @@ def fresh_num_id(doc, abstract_id):
     return new_id
 
 
+def abstract_of_num(doc, num_id):
+    """abstractNumId числового numId из numbering.xml. Для свежих numId
+    H2 «N.» в --lab наследуется формат источников «%1.» (numId 93 ->
+    abstract 93 в template.docx)."""
+    numbering = None
+    for part in doc.part.package.iter_parts():
+        if part.partname == '/word/numbering.xml':
+            numbering = part
+            break
+    if numbering is None:
+        err('numbering.xml не найден в пакете')
+        return None
+    root = getattr(numbering, '_element', None)
+    if root is None:
+        root = etree.fromstring(numbering.blob)
+    for n in root.findall(f'{{{W_NS}}}num'):
+        if n.get(qn('w:numId')) == str(num_id):
+            ab = n.find(f'{{{W_NS}}}abstractNumId')
+            if ab is None:
+                err(f'у numId {num_id} нет abstractNumId')
+                return None
+            return ab.get(qn('w:val'))
+    err(f'numId {num_id} не найден в numbering.xml')
+    return None
+
+
 def fix_dash(text, ctx):
     text, has_em = normalize_dashes(text)
     if has_em:
@@ -335,7 +373,8 @@ def image_width(path):
 # ------------------------------------------------------------------ сборка
 
 
-def build(md_path, out_path, fields, pr=False, first_page_number=1):
+def build(md_path, out_path, fields, pr=False, first_page_number=1,
+          lab=False):
     shutil.copy(TEMPLATE, out_path)
     doc = Document(out_path)
 
@@ -358,9 +397,20 @@ def build(md_path, out_path, fields, pr=False, first_page_number=1):
             sect_pr.append(pg_num_type)
         # разделы сплошным потоком: разрыв гасится в стиле Heading 1
         doc.styles['Heading 1'].paragraph_format.page_break_before = False
+        # разрыв снят - заголовок обязан липнуть к следующему абзацу,
+        # иначе «Вывод»/«Цель» повисают одни внизу страницы (зеркало
+        # правила - page_break_findings в tpu_rules)
+        doc.styles['Heading 1'].paragraph_format.keep_with_next = True
         text, _ = read_md(md_path)
         blocks = parse_md(text)
-        unnumbered, plan_errors = pr_numbering_plan(blocks)
+        if lab:
+            unnumbered, khod_idx, numbered_h2, plan_errors = \
+                lab_numbering_plan(blocks)
+            h2_state = {'num_id': None,
+                        'abstract': abstract_of_num(doc, SOURCES_NUM_ID)}
+        else:
+            khod_idx, numbered_h2, h2_state = -1, frozenset(), None
+            unnumbered, plan_errors = pr_numbering_plan(blocks)
         for problem in plan_errors:
             err(problem)
         md_dir = os.path.dirname(os.path.abspath(md_path))
@@ -371,7 +421,9 @@ def build(md_path, out_path, fields, pr=False, first_page_number=1):
             if block[0] == 'consumed':
                 continue
             emit_block(doc, block, None, -(-text_width // 2), text_width,
-                       md_dir, idx, blocks, pr=True, unnumbered=unnumbered)
+                       md_dir, idx, blocks, pr=True, unnumbered=unnumbered,
+                       lab=lab, khod_idx=khod_idx, numbered_h2=numbered_h2,
+                       h2_state=h2_state)
         return doc
 
     bookmark_par = None
@@ -421,6 +473,31 @@ def build(md_path, out_path, fields, pr=False, first_page_number=1):
     return doc
 
 
+def build_title_only(out_path, fields):
+    """Только титульный лист (--title-only, ADR 0001 tosp-lb): копия
+    шаблона, всё после закладки TPU_BODY_START удалено, плейсхолдеры
+    заполнены. Титульник рендерится отдельно (soffice -> pdf) и мержится
+    с телом в единый PDF."""
+    shutil.copy(TEMPLATE, out_path)
+    doc = Document(out_path)
+    body = doc.element.body
+    bookmark_par = None
+    for bs in body.iter(qn('w:bookmarkStart')):
+        if bs.get(qn('w:name')) == 'TPU_BODY_START':
+            bookmark_par = bs.getparent()
+            break
+    if bookmark_par is None:
+        err('в template.docx нет закладки TPU_BODY_START')
+        return doc
+    node = bookmark_par.getnext()
+    while node is not None and node.tag != qn('w:sectPr'):
+        nxt = node.getnext()
+        body.remove(node)
+        node = nxt
+    fill_title(doc, fields)
+    return doc
+
+
 def move_after(element, anchor):
     anchor.addnext(element)
     return element
@@ -434,7 +511,8 @@ def caption_paragraph(doc, text, style, first_line=709):
 
 
 def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
-               blocks, pr=False, unnumbered=frozenset()):
+               blocks, pr=False, unnumbered=frozenset(), lab=False,
+               khod_idx=-1, numbered_h2=frozenset(), h2_state=None):
     def place(par):
         # anchor None (режим --pr): абзац уже добавлен в конец тела, не двигаем
         return move_after(par._p, anchor) if anchor is not None else par._p
@@ -458,6 +536,33 @@ def emit_block(doc, block, anchor, tab_center, tab_right, md_dir, idx,
             # нумерация заголовков (left=432, hanging=432) перекрывает отступ
             # стиля, и заголовки липнут к левому полю
             set_indents(p)
+        if lab and kind != 'h1x':
+            # ЛБ (--lab, ADR 0001 tosp-lb): все H1 без номера; «Ход работы»
+            # - граница нумерации, по центру; H2 после границы - «N.» со
+            # свежим numId на раздел (рестарт с 1), до границы - без номера;
+            # H3 запрещены (план пометил ошибкой)
+            if kind in ('h1', 'h1n'):
+                h2_state['num_id'] = None  # новый раздел - рестарт H2
+                set_num_pr(p, 0)
+                if text.strip() == 'Ход работы':
+                    set_indents(p, 0, 0)
+                    p.alignment = CENTER
+                else:
+                    set_indents(p, 0, 709)
+            elif kind in ('h2', 'h2n'):
+                if idx in numbered_h2:
+                    if h2_state['num_id'] is None:
+                        h2_state['num_id'] = fresh_num_id(
+                            doc, h2_state['abstract'])
+                    set_num_pr(p, h2_state['num_id'])
+                else:
+                    set_num_pr(p, 0)
+                set_indents(p, 0, 709)
+            else:  # h3/h3n: запрещены планом, выпускаем без номера
+                set_num_pr(p, 0)
+                set_indents(p, 0, 709)
+            p.add_run(text)
+            return place(p)
         if kind == 'h1x':
             set_num_pr(p, 0)
             set_indents(p, 0, 0)
@@ -678,15 +783,23 @@ def main():
         profile = args[args.index('--title-profile') + 1]
 
     pr = '--pr' in args
+    lab = '--lab' in args
+    if lab:
+        pr = True  # --lab включает жанр --pr целиком
+    title_only = '--title-only' in args
     first_page_number = 1
     if '--first-page-number' in args:
         first_page_number = int(args[args.index('--first-page-number') + 1])
     _, front = read_md(md_path)
-    fields = {} if pr else dict(load_title_profile(md_path, profile))
+    fields = {} if (pr and not title_only) else \
+        dict(load_title_profile(md_path, profile))
     fields.update(front or {})
 
-    doc = build(md_path, out_path, fields, pr=pr,
-                first_page_number=first_page_number)
+    if title_only:
+        doc = build_title_only(out_path, fields)
+    else:
+        doc = build(md_path, out_path, fields, pr=pr,
+                    first_page_number=first_page_number, lab=lab)
     doc.save(out_path)
 
     if pdf:

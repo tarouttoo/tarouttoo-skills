@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """regression_check.py - исполняемая регрессия конвертера md2tpu_docx.
 
-Собирает fixture tests/regression_pr2.md (режим --pr) и сравнивает
-результат с эталоном tests/regression_pr2_expected.docx. Сравнение -
-блоки тела в порядке документа: тексты абзацев, счёт OMML-формул
-в абзаце, тексты ячеек таблиц (98 блоков fixture).
+Собирает fixture tests/regression_pr2.md (режим --pr --lab: fixture -
+копия текущего ПР2 проекта tosp, диалект ADR 0001 - так же, как собирает
+проект) и сравнивает результат с эталоном
+regression_pr2_expected.docx. Сравнение - блоки тела в порядке
+документа: тексты абзацев, счёт OMML-формул в абзаце, тексты ячеек
+таблиц (стилевые правки конвертера компаратор не видит).
 
 Использование (из tpu-doc-template, python'ом с python-docx):
     .venv/bin/python tests/regression_check.py
@@ -82,7 +84,7 @@ def compare(base, expected):
 
 def convert(out_path):
     r = subprocess.run(
-        [sys.executable, CONVERTER, FIXTURE_MD, out_path, '--pr'],
+        [sys.executable, CONVERTER, FIXTURE_MD, out_path, '--pr', '--lab'],
         capture_output=True, text=True)
     if r.returncode:
         print(r.stderr, end='', file=sys.stderr)
@@ -97,9 +99,10 @@ def main(argv):
             if not os.path.exists(path):
                 print(f'rebuild: не найден {path}', file=sys.stderr)
                 return 2
-        print(f'rebuild: пересобираю expected: {" ".join([CONVERTER, FIXTURE_MD, EXPECTED, "--pr"])}')
+        print(f'rebuild: пересобираю expected: {" ".join([CONVERTER, FIXTURE_MD, EXPECTED, "--pr", "--lab"])}')
         r = subprocess.run(
-            [sys.executable, CONVERTER, FIXTURE_MD, EXPECTED, '--pr'])
+            [sys.executable, CONVERTER, FIXTURE_MD, EXPECTED,
+             '--pr', '--lab'])
         if r.returncode:
             print('rebuild: сборка не удалась, expected не тронут' if
                   os.path.exists(EXPECTED) else

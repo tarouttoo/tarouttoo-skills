@@ -5,8 +5,9 @@
 ~9 (venv, пути трёх скриптов, мэппинг флагов, три exit-семантики).
 
 Использование (python'ом канонического venv tpu-doc-template/.venv):
-    tpu_build.py <input.md> [output.docx] [--pr] [--style-gate] [--before COPY]
-                 [--pdf] [--stages convert,validate,docx_check,style_gate]
+    tpu_build.py <input.md> [output.docx] [--pr] [--lab] [--style-gate]
+                 [--before COPY] [--pdf]
+                 [--stages convert,validate,docx_check,style_gate]
 
     <input.md>    исходник по dialect.md; правки после сборки - только в md
     [output.docx] по умолчанию <input>.docx рядом
@@ -14,12 +15,18 @@
                   --no-page-breaks гейту docx_check; без --pr стадия
                   docx_check выключена (жанровый гейт ПР/ЛБ: его проверка
                   границы «Ход работы» вне жанра бессмысленна)
+    --lab         диалект лабораторной tosp-lb (ADR 0001 проекта),
+                  включает --pr и дополнительно ставит --lab конвертеру
+                  и обоим гейтам (заголовки: H1 без номеров, «Ход работы»
+                  по центру, H2 «N.» с рестартом, сквозные объекты)
     --style-gate  опциональная md-стадия (сканер humanizer-ru + правило
                   тире); по умолчанию выключена - дефолтная сборка не
                   зависит от внешнего сканера
     --before COPY факт-замок style_gate; без него копия снимается сама
                   (во временный файл, до любых стадий); без --style-gate -
                   ошибка запуска
+    --first-page-number N  стартовый номер страницы тела (в конвертер,
+                  только с --pr/--lab); без флага - 1
     --pdf         попутный PDF (конвертер, soffice)
     --stages      редкий путь (регрессия, диагностика): переопределить
                   стадии и порядок из известного списка
@@ -118,7 +125,8 @@ def run_stage(name, argv):
 
 
 def build(input_md, output_docx, pr=False, style_gate=False, before=None,
-          pdf=False, stages=None, before_auto=None):
+          pdf=False, stages=None, before_auto=None, lab=False,
+          first_page_number=None):
     """Конвейер; возвращает отчёт (dict). Программная точка для тестов:
     interface - тестовая поверхность, тесты не лезут внутрь стадий."""
     md_dir = os.path.dirname(os.path.abspath(input_md)) or '.'
@@ -130,7 +138,7 @@ def build(input_md, output_docx, pr=False, style_gate=False, before=None,
     missing = [s for s in stages if s not in DEFAULT_STAGES]
     if missing:
         return {'input': input_md, 'output': output_docx, 'pr': pr,
-                'ok': False, 'exit_code': 2, 'stages': [],
+                'lab': lab, 'ok': False, 'exit_code': 2, 'stages': [],
                 'error': f'неизвестные стадии: {", ".join(missing)} '
                          f'(известны: {", ".join(DEFAULT_STAGES)})'}
 
@@ -157,15 +165,23 @@ def build(input_md, output_docx, pr=False, style_gate=False, before=None,
                 argv = [SIBLINGS['convert'], input_md, output_docx]
                 if pr:
                     argv.append('--pr')
+                if lab:
+                    argv.append('--lab')
+                if first_page_number is not None:
+                    argv += ['--first-page-number', str(first_page_number)]
                 if pdf:
                     argv.append('--pdf')
             elif name == 'validate':
                 argv = [SIBLINGS['validate'], output_docx]
                 if pr:
                     argv.append('--pr')
+                if lab:
+                    argv.append('--lab')
             elif name == 'docx_check':
                 argv = [SIBLINGS['docx_check'], output_docx,
                         '--no-page-breaks']
+                if lab:
+                    argv.append('--lab')
             elif name == 'style_gate':
                 argv = [SIBLINGS['style_gate'], input_md,
                         '--before', before_path]
@@ -186,7 +202,7 @@ def build(input_md, output_docx, pr=False, style_gate=False, before=None,
             os.unlink(tmp_before)
 
     return {'input': input_md, 'output': output_docx, 'pr': pr,
-            'ok': exit_code == 0, 'exit_code': exit_code,
+            'lab': lab, 'ok': exit_code == 0, 'exit_code': exit_code,
             'stages': report_stages}
 
 
@@ -196,8 +212,10 @@ def main(argv):
         print(__doc__)
         return 2
     # флаги с значениями разбираем ДО позиционных: значение флага - не позиция
-    boolean = {'--pr': False, '--style-gate': False, '--pdf': False}
-    valued = {'--before': None, '--stages': None}
+    boolean = {'--pr': False, '--lab': False, '--style-gate': False,
+               '--pdf': False}
+    valued = {'--before': None, '--stages': None,
+              '--first-page-number': None}
     positional = []
     i = 0
     while i < len(args):
@@ -225,7 +243,8 @@ def main(argv):
     output_docx = positional[1] if len(positional) > 1 else \
         os.path.splitext(input_md)[0] + '.docx'
 
-    pr = boolean['--pr']
+    lab = boolean['--lab']
+    pr = boolean['--pr'] or lab  # --lab включает жанр --pr целиком
     style_gate = boolean['--style-gate']
     pdf = boolean['--pdf']
     before = valued['--before']
@@ -257,7 +276,10 @@ def main(argv):
             return 2
 
     report = build(input_md, output_docx, pr=pr, style_gate=style_gate,
-                   before=before, pdf=pdf, stages=stages)
+                   before=before, pdf=pdf, stages=stages, lab=lab,
+                   first_page_number=(int(valued['--first-page-number'])
+                                      if valued['--first-page-number']
+                                      else None))
     if 'error' in report:
         print(report['error'], file=sys.stderr)
         print(json.dumps(report, ensure_ascii=False, indent=2))
